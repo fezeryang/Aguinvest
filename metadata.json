@@ -1,0 +1,6 @@
+{
+  "name": "Investment OS",
+  "description": "面向中国 A 股、服务个人真实投资的 AI 原生投研与资产管理基础设施。",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
