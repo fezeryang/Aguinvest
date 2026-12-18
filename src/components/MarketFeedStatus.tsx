@@ -1,4 +1,4 @@
-import {createContext,useContext,useEffect,useRef,useState,type ReactNode} from 'react';
+import {createContext,useContext,useEffect,useMemo,useRef,useState,type ReactNode} from 'react';
 import {ChevronDown} from 'lucide-react';
 import {useLiveQuote} from './useLiveMarket';
 import './market-feed.css';
@@ -14,27 +14,43 @@ type FeedStatus = {
   medianLag?:number|null; p95Lag?:number|null; lagSeconds:number|null; seq:number; intervalMs:number;
   sources?:Record<'rt_k'|'rt_idx_k',{medianLag:number|null;p95Lag:number|null;requestMs?:number;receivedAt?:string}>;
   error?:string; indexError?:string; maintenanceError?:string; closeDay?:string;
+  closeSnapshotId?:string; expectedCloseDay?:string;
   maintenance?:Array<{task:string;day:string;at:string;rows:number;status:string}>;
 };
 type FeedState = {status?:FeedStatus; offline?:boolean};
-const Feed = createContext<FeedState>({});
-const CloseDay=createContext<string|undefined>(undefined);
+const Feed = createContext<FeedState & {recheck?:()=>void}>({});
+const CloseDay=createContext<{day?:string;id?:string;target?:string;failure?:string}>({});
 const DirectoryScope=createContext('');
+export const useTerminalFeed=()=>useContext(Feed);
 export const useDirectoryScope=()=>useContext(DirectoryScope);
 
-// Reload once when the backend has published a newer verified close. Don't replace in-progress work.
-export function useAfterClose(day:string|undefined,busy:boolean,read:()=>void){
+// Board revisions can arrive in stages on one trading day. Date-only consumers
+// (quotes and valuations) still refresh just once per new closing day.
+export function useAfterClose(day:string|undefined,busy:boolean,read:()=>void,snapshotId?:string){
   const close=useContext(CloseDay),requested=useRef('');
   useEffect(()=>{
-    if(!close||busy||!day||day===close||day>close&&day!=='UNAVAILABLE'||requested.current===close)return;
-    requested.current=close;
+    if(busy||!day||(!close.day&&!close.target&&!close.id))return;
+    const newer=close.day&&(day==='UNAVAILABLE'||day<close.day);
+    if(snapshotId){
+      const revision=[close.target,close.id,close.failure].join('/');
+      if(requested.current===revision)return;
+      const published=close.id&&snapshotId!==close.id;
+      const waiting=close.failure||(close.target&&day<close.target);
+      const recheck=!!requested.current&&waiting;
+      requested.current=revision;
+      if(!newer&&!published&&!recheck)return;
+    }else{
+      if(!newer||!close.day||requested.current===close.day)return;
+      requested.current=close.day;
+    }
     read();
-  },[close,busy,day,read]);
+  },[close,busy,day,read,snapshotId]);
 }
 export const useMarketFeed = () => useContext(Feed);
 
 export function MarketFeedProvider({children}:{children:ReactNode}) {
   const [state,setState] = useState<FeedState>({});
+  const recheck=useRef<()=>void>(()=>{});
   useEffect(()=>{
     let active:AbortController|undefined;
     const read=async()=>{
@@ -55,15 +71,20 @@ export function MarketFeedProvider({children}:{children:ReactNode}) {
       active?.abort();active=undefined;
       if(!document.hidden){setState({});void read()}
     };
+    recheck.current=read;
     void read();
     const timer=window.setInterval(read,5000);
     document.addEventListener('visibilitychange',resume);
     return ()=>{active?.abort();window.clearInterval(timer);document.removeEventListener('visibilitychange',resume)};
   },[]);
   const s=state.status;
+  const daily=s?.maintenance?.find(row=>row.task==='daily');
+  const failure=daily?.status==='STALE'||daily?.status==='UNAVAILABLE'?daily.at:undefined;
+  const close=useMemo(()=>({day:s?.closeDay,id:s?.closeSnapshotId,target:s?.expectedCloseDay,failure}),
+    [s?.closeDay,s?.closeSnapshotId,s?.expectedCloseDay,failure]);
   const scope=s?.state==='CLOSED'?'close/'+s.session.day+'/'+s.closeDay:s?.session.active?'live/'+s.session.day:'';
-  return <Feed.Provider value={state}>
-    <CloseDay.Provider value={s?.closeDay}>
+  return <Feed.Provider value={{...state,recheck:recheck.current}}>
+    <CloseDay.Provider value={close}>
       <DirectoryScope.Provider value={scope}>{children}</DirectoryScope.Provider>
     </CloseDay.Provider>
   </Feed.Provider>;

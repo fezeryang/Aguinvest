@@ -45,7 +45,7 @@ export function related(row:Signal,stock:Company,now:number){
   const group=direct?'公司':official.has(e.source)?'政策与数据':'行业新闻';
   return {group,basis:e.issuer?'发行人代码':direct?'标题提及':stock.industry+' · '+via,
     category:row.category,check:mechanism(row,stock.industry),tier,source:labels[e.source],provider:e.source,
-    title:e.title,excerpt:e.excerpt?.split(/\n/).filter(l=>l.trim()).join(' ').replace(/[^。；]*\.{3}$/, '').slice(0,360)||undefined,url:e.url,published:e.published!,available:e.available,hash:e.hash,version:e.version,day};
+    title:e.title,excerpt:e.excerpt?.split(/\n/).filter(l=>l.trim()).join(' ').replace(/[^。；]*\.{3}$/, '').slice(0,360)||undefined,url:e.url,published:e.published!,first:e.first,available:e.available,hash:e.hash,version:e.version,day};
 }
 
 type Price={date:string;close:number;volumeLots:number};

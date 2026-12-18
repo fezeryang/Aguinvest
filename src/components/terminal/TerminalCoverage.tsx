@@ -84,7 +84,20 @@ export function TerminalDepth({symbol,quote,stale}:{symbol:string;quote?:MarketS
       {focus==='L1'?bids.length||asks.length?<><DepthRows base={quote?.prevClose} {...{bids,asks}}/>
         <p>{stale?'已过期 · ':''}{quote?.eventTime.slice(11,19)} {bids.length&&asks.length?'价差 '+(asks[0].price-bids[0].price).toFixed(2):'仅一侧有效'}</p></>:<p>暂无有效一档委托</p>:
         depth?.state==='READY'?<><DepthRows base={quote?.prevClose} bids={depth.bids} asks={depth.asks}/>
+          <DepthSummary bids={depth.bids} asks={depth.asks}/>
           <p>{depth.source} · {depth.eventTime.slice(11,19)} · 序号 {depth.sequence}</p></>:<p role="status">{depth?'L2 · '+depth.reason:'核对快照…'}</p>}
     </div>
   </section>;
+}
+
+function DepthSummary({bids,asks}:{bids:Level[];asks:Level[]}){
+  const total=(rows:Level[])=>rows.reduce((n,v)=>n+v.shares,0);
+  const buy=total(bids),sell=total(asks);
+  if(!buy||!sell)return <p>单侧盘口，无法核对失衡</p>;
+  const path=(rows:Level[],side:number)=>rows.map((r,i)=>[100+side*(i+1)*98/rows.length,54-50*total(rows.slice(0,i+1))/Math.max(buy,sell)].join(',')).join(' ');
+  return <><svg viewBox="0 0 200 56" aria-label="按档位累计挂单股数">
+    <polyline points={'100,54 '+path(bids,-1)} fill="none" stroke="var(--up)" strokeWidth="2"/>
+    <polyline points={'100,54 '+path(asks,1)} fill="none" stroke="var(--down)" strokeWidth="2"/></svg>
+    <p>累计买 {buy} · 卖 {sell} 股 · 失衡 {((buy-sell)/(buy+sell)*100).toFixed(1)}%</p>
+    <p>挂单仅为快照，不能推断成交或买卖意愿。</p></>;
 }

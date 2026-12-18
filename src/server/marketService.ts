@@ -30,6 +30,8 @@ import type {
 import type { InvestmentStore } from './storage.ts';
 import { aggregateHistory, closingQuote, completedDay } from './relayHistory.ts';
 import { completedSessions, DAILY_FIELDS } from './marketDailyTables.ts';
+import { liveSession } from './liveMarket.ts';
+import { parseTushareTable, type TushareTableResponse } from '../core/tushareClient.ts';
 import { verifyCitationsAgainstChunks } from '../core/intelligence.ts';
 import { isUsableQuote } from './marketDataQuality.ts';
 import {
@@ -68,29 +70,110 @@ export async function fetchWithTimeout(
   }
 }
 
+const RTK_SNAPSHOT_FIELDS = 'ts_code,name,pre_close,high,open,low,close,vol,amount,trade_time';
+
+/** rt_k 实时快照（vol 为股、amount 为元）→ MarketSnapshot；仅接受与预期交易日一致的当日快照。 */
+export function rtkClosingSnapshot(table: TushareTableResponse, symbol: string, name: string,
+  expectedDay: string | undefined, latencyMs: number, now = new Date()): MarketSnapshot | null {
+  if (table.code !== 0 || table.data?.has_more) return null;
+  const rows = parseTushareTable(table).filter(r => r.ts_code === symbol);
+  if (rows.length !== 1) return null;
+  const r = rows[0];
+  const tradeTime = String(r.trade_time ?? '');
+  if (!/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(tradeTime)) return null;
+  const day = tradeTime.slice(0, 10);
+  if (expectedDay ? day !== expectedDay : day < completedDay(now)) return null;
+  const values = [r.close, r.pre_close, r.open, r.high, r.low, r.vol, r.amount].map(Number);
+  const [lastPrice, prevClose, openPrice, highPrice, lowPrice, shares, turnoverCny] = values;
+  if (!values.every(Number.isFinite) || lastPrice <= 0 || prevClose <= 0 || openPrice <= 0 ||
+      lowPrice <= 0 || highPrice <= 0 || shares < 0 || turnoverCny < 0 ||
+      lowPrice > Math.min(openPrice, lastPrice) || highPrice < Math.max(openPrice, lastPrice)) return null;
+  if (shares > 0 && (turnoverCny / shares < lowPrice * 0.998 || turnoverCny / shares > highPrice * 1.002)) return null;
+  return {
+    symbol, name: String(r.name || name), source: 'Tushare rt_k', origin: 'REAL_AUTHORIZED',
+    lastPrice, prevClose, openPrice, highPrice, lowPrice,
+    changePct: Math.round((lastPrice / prevClose - 1) * 1000000) / 10000,
+    volumeLots: shares / 100, turnoverCny,
+    eventTime: tradeTime.replace(' ', 'T') + '+08:00', receivedTime: now.toISOString(), latencyMs,
+    notes: '当日实时快照（rt_k），盘中随行情更新；非交易所日线收盘数据。',
+  };
+}
+
 /** Legacy public function name retained for portfolio and quant consumers. No other provider is queried. */
 export async function syncSnapshotWithFailover(store: InvestmentStore, rawSymbol:string): Promise<{
   snapshot:MarketSnapshot|null; failoverUsed:boolean; failoverReason?:string;
 }> {
   const {symbol}=parseAShareSymbol(normalizeAShareSymbolInput(rawSymbol));
-  try {
-    const end=completedDay();
+  const name=store.getInstrument(symbol)?.name || symbol;
+  const now=new Date();
+  const session=liveSession(store, now);
+  const expected=completedSessions(store).dates.at(-1);
+
+  const save = (snapshot:MarketSnapshot, latencyMs:number, sourceId:string,
+    status:'OK'|'FAILOVER', message:string) => {
+    const previous=store.getReplayTicks(symbol,1)[0];
+    if(previous?.eventTime!==snapshot.eventTime || previous?.lastPrice!==snapshot.lastPrice || previous?.source!==snapshot.source)
+      store.saveSnapshotTick(snapshot);
+    store.recordQualityEvent(sourceId,symbol,status,200,latencyMs,message);
+  };
+  const readRtK = async (expectedDay:string|undefined) => {
+    const res=await getTushareClient().callApi('rt_k',{ts_code:symbol},RTK_SNAPSHOT_FIELDS,{timeoutMs:10000});
+    const snapshot=rtkClosingSnapshot(res.table,symbol,name,expectedDay,res.latencyMs,now);
+    if(!isUsableQuote(snapshot))throw Error(expectedDay?`没有 ${expectedDay} 的当日快照`:'没有当日有效快照');
+    return {snapshot,latencyMs:res.latencyMs};
+  };
+  const readDaily = async () => {
+    const end=completedDay(now);
     const start=new Date(Date.parse(end)-21*86400000).toISOString().slice(0,10);
     const res=await getTushareClient().callApi('daily',{
       ts_code:symbol, start_date:start.replaceAll('-',''), end_date:end.replaceAll('-',''),
     },DAILY_FIELDS,{timeoutMs:10000});
-    const snapshot=closingQuote(res.table,symbol,store.getInstrument(symbol)?.name || symbol,res.latencyMs);
+    const snapshot=closingQuote(res.table,symbol,name,res.latencyMs,now);
     if(!isUsableQuote(snapshot))throw Error('没有有效的收盘记录');
-    const expected=completedSessions(store).dates.at(-1);
     const day=snapshot.eventTime.slice(0,10);
     if(expected && day<expected)throw Error(`STALE · 最近收盘为 ${day}，预期 ${expected}，请核对停牌或数据更新`);
-    const previous=store.getReplayTicks(symbol,1)[0];
-    if(previous?.eventTime!==snapshot.eventTime || previous?.lastPrice!==snapshot.lastPrice || previous?.source!==snapshot.source)
-      store.saveSnapshotTick(snapshot);
-    store.recordQualityEvent('tushare-daily',symbol,'OK',200,res.latencyMs,`${day} 收盘 · 非实时`);
+    return {snapshot,latencyMs:res.latencyMs};
+  };
+
+  if (session.active) {
+    // 盘中：实时状态优先用 rt_k；daily 的最近收盘仍是独立历史数据（见 K 线/历史接口）。
+    let rtReason='';
+    try {
+      const {snapshot,latencyMs}=await readRtK(session.day);
+      save(snapshot,latencyMs,'tushare-rt_k','OK',`${session.day} 盘中实时快照 · rt_k`);
+      return {snapshot,failoverUsed:false};
+    } catch(e) {
+      rtReason=e instanceof Error?e.message:'请求失败';
+    }
+    try {
+      const {snapshot,latencyMs}=await readDaily();
+      const day=snapshot.eventTime.slice(0,10);
+      save(snapshot,latencyMs,'tushare-daily','FAILOVER',`rt_k 盘中不可用（${rtReason}），改用 daily ${day} 最近收盘`);
+      return {snapshot,failoverUsed:true,failoverReason:`Tushare rt_k 盘中不可用，已改用 daily 最近收盘：${rtReason}`};
+    } catch(e) {
+      const reason='Tushare rt_k · UNAVAILABLE · '+rtReason+'；daily 回退失败 · '+(e instanceof Error?e.message:'请求失败');
+      store.recordQualityEvent('tushare-rt_k',symbol,'ERROR',null,0,reason);
+      return {snapshot:null,failoverUsed:false,failoverReason:reason};
+    }
+  }
+
+  // 非盘中：最近收盘优先用 daily；盘后 daily 尚未发布当日数据时，用 rt_k 当日快照补位。
+  let dailyReason='';
+  try {
+    const {snapshot,latencyMs}=await readDaily();
+    const day=snapshot.eventTime.slice(0,10);
+    save(snapshot,latencyMs,'tushare-daily','OK',`${day} 收盘 · 非实时`);
     return {snapshot,failoverUsed:false};
   } catch(e) {
-    const reason='Tushare daily · UNAVAILABLE · '+(e instanceof Error?e.message:'请求失败');
+    dailyReason=e instanceof Error?e.message:'请求失败';
+  }
+  try {
+    const {snapshot,latencyMs}=await readRtK(expected);
+    const day=snapshot.eventTime.slice(0,10);
+    save(snapshot,latencyMs,'tushare-daily','FAILOVER',`daily 未更新（${dailyReason}），改用 rt_k ${day} 实时快照`);
+    return {snapshot,failoverUsed:true,failoverReason:`Tushare daily 未更新，已改用 rt_k 实时快照：${dailyReason}`};
+  } catch(e) {
+    const reason='Tushare daily · UNAVAILABLE · '+dailyReason+'；rt_k 回退失败 · '+(e instanceof Error?e.message:'请求失败');
     store.recordQualityEvent('tushare-daily',symbol,'ERROR',null,0,reason);
     return {snapshot:null,failoverUsed:false,failoverReason:reason};
   }
@@ -295,7 +378,10 @@ export async function syncTerminalBundle(
   let basicError='',historyError='',newsError='';
   const [snapRes, bars, announcements, dailyBasic] = await Promise.all([
     track('quote',()=>syncSnapshotWithFailover(store, parsed.symbol), r=>r.snapshot
-      ? ['ready',r.snapshot.eventTime.slice(0,10)+' 收盘 · 非实时'] : ['failed',r.failoverReason || '无报价']),
+      ? ['ready',r.snapshot.source==='Tushare rt_k'
+          ? r.snapshot.eventTime.slice(0,10)+' 实时快照 · rt_k'
+          : r.snapshot.eventTime.slice(0,10)+' 收盘 · 非实时']
+      : ['failed',r.failoverReason || '无报价']),
     track('bars',()=>syncKlineBars(store, parsed.symbol, timeframe, adjustment, limit,e=>historyError=e), rows=>rows.length
       ? ['ready',`${rows.length} 根 · ${rows[0].date} 至 ${rows.at(-1)!.date}`] : ['failed',historyError || '无有效 K 线']),
     track('news',()=>syncCninfoAnnouncements(store, parsed.symbol,{strict:true}).catch(e=>{

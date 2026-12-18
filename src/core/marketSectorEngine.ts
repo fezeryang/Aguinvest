@@ -1,3 +1,6 @@
+import {closeLimit,compound,previousGroups,riskName} from './opportunity.ts';
+import { marketReturnBuckets } from './marketReturnBuckets.ts';
+export { marketReturnBuckets };
 import { evaluateBarLimitState, type InstrumentShortTermMeta, type MarketDailyBasicRow, type MarketDailyRow } from './shortTermLeaderEngine.ts';
 import type {
   AdaptiveMarketStage,
@@ -672,17 +675,7 @@ export function computeDualFeedbackMetrics(params: {
   laggingSectorAvgToday?: number | null;
   panicFallingSectorCount: number;
 }): DualFeedbackMetrics {
-  const normalPrevRows = params.prevDateRows.filter((r) => {
-    const meta = resolveMeta(r.symbol, params.instrumentMetaMap);
-    return meta.industry !== '市场基准指数' && !isUnrestrictedNewIpo(meta.name) && meta.stStatus === 'NORMAL';
-  });
-
-  // O-1: 昨日涨幅前 20 & 昨日涨停股今日次日溢价
-  const prevTop20 = [...normalPrevRows]
-    .filter((r) => r.pctChg > 0)
-    .sort((a, b) => b.pctChg - a.pctChg || b.amountCny - a.amountCny)
-    .slice(0, 20);
-
+  const [prevLimit,prevTop20,prevBottom20]=previousGroups(params.prevDateRows,params.instrumentMetaMap);
   let top20Sum = 0;
   let top20Cnt = 0;
   let top20Pos = 0;
@@ -691,28 +684,31 @@ export function computeDualFeedbackMetrics(params: {
     if (!today) continue;
     top20Sum += today.pctChg;
     top20Cnt += 1;
-    if (today.pctChg > 0.01) top20Pos += 1;
+    if (today.pctChg > 0) top20Pos += 1;
   }
 
   let prevLuCnt = 0;
   let prevLuNextSum = 0;
   let prevLuPromoted = 0;
-  for (const prev of normalPrevRows) {
+  let comparableLimits = 0;
+  for (const prev of prevLimit) {
     const meta = resolveMeta(prev.symbol, params.instrumentMetaMap);
-    const prevSt = evaluateBarLimitState(prev, meta.board, meta.stStatus);
+    const prevSt = closeLimit(prev, meta.board, meta.stStatus);
     if (!prevSt.isLimitUp) continue;
     const today = params.latestBySymbol.get(prev.symbol);
     if (!today) continue;
     prevLuCnt += 1;
     prevLuNextSum += today.pctChg;
-    const todaySt = evaluateBarLimitState(today, meta.board, meta.stStatus);
+    if(today.limits===null)continue;
+    comparableLimits += 1;
+    const todaySt = closeLimit(today, meta.board, meta.stStatus);
     if (todaySt.isLimitUp) prevLuPromoted += 1;
   }
 
   const prevTop20NextDayAvgPct = top20Cnt > 0 ? round2(top20Sum / top20Cnt) : null;
   const prevTop20PositiveRatePct = top20Cnt > 0 ? round2((top20Pos / top20Cnt) * 100) : null;
   const prevLimitUpNextDayAvgPct = prevLuCnt > 0 ? round2(prevLuNextSum / prevLuCnt) : null;
-  const prevLimitUpPromotionRatePct = prevLuCnt > 0 ? round2((prevLuPromoted / prevLuCnt) * 100) : null;
+  const prevLimitUpPromotionRatePct = comparableLimits > 0 ? round2((prevLuPromoted / comparableLimits) * 100) : null;
 
   let chasingLoopState: DualFeedbackMetrics['chasingLoopState'] = '样本不足';
   const chasingAnchor = prevLimitUpNextDayAvgPct ?? prevTop20NextDayAvgPct;
@@ -729,11 +725,6 @@ export function computeDualFeedbackMetrics(params: {
   }
 
   // O-2: 昨日跌幅前 20 今日是否止跌企稳
-  const prevBottom20 = [...normalPrevRows]
-    .filter((r) => r.pctChg < 0)
-    .sort((a, b) => a.pctChg - b.pctChg || b.amountCny - a.amountCny)
-    .slice(0, 20);
-
   let bot20Sum = 0;
   let bot20Cnt = 0;
   let bot20Stable = 0;
@@ -1194,7 +1185,7 @@ export function computeMarketSectorStructure(
   if (prevDate) {
     for (const row of input.marketDailyByDate[prevDate] ?? []) {
       const meta = resolveMeta(row.symbol, input.instrumentMetaMap);
-      const amt = row.amountCny > 0 ? row.amountCny : row.close * row.volumeLots * 100;
+      const amt = row.amountCny;
       prevTotalTurnoverCny += amt;
       if (meta.industry && meta.industry !== '未分类' && meta.industry !== '市场基准指数') {
         prevSectorTurnover.set(meta.industry, (prevSectorTurnover.get(meta.industry) ?? 0) + amt);
@@ -1243,9 +1234,9 @@ export function computeMarketSectorStructure(
     const meta = resolveMeta(row.symbol, input.instrumentMetaMap);
     if (meta.industry === '市场基准指数') continue;
     const basic = input.dailyBasicMap[row.symbol] ?? null;
-    const limitState = evaluateBarLimitState(row, meta.board, meta.stStatus);
+    const limitState = closeLimit(row, meta.board, meta.stStatus);
     const isNewIpo = isUnrestrictedNewIpo(meta.name);
-    const turnoverCny = row.amountCny > 0 ? row.amountCny : row.close * row.volumeLots * 100;
+    const turnoverCny = row.amountCny;
     totalTurnoverCny += turnoverCny;
 
     const cappedPct = row.pctChg;
@@ -1271,7 +1262,7 @@ export function computeMarketSectorStructure(
     const hist = historyBySymbol.get(row.symbol) ?? [row];
     let consecutiveLimitUps = 0;
     for (let i = hist.length - 1; i >= 0; i -= 1) {
-      if (!isNewIpo && evaluateBarLimitState(hist[i], meta.board, meta.stStatus).isLimitUp) {
+      if (hist[i].tradeDate===sortedDates[sortedDates.length-hist.length+i] && !isNewIpo && closeLimit(hist[i], meta.board, meta.stStatus).isLimitUp) {
         consecutiveLimitUps += 1;
       } else {
         break;
@@ -1279,24 +1270,15 @@ export function computeMarketSectorStructure(
     }
     let consecutiveLimitDowns = 0;
     for (let i = hist.length - 1; i >= 0; i -= 1) {
-      if (!isNewIpo && evaluateBarLimitState(hist[i], meta.board, meta.stStatus).isLimitDown) {
+      if (hist[i].tradeDate===sortedDates[sortedDates.length-hist.length+i] && !isNewIpo && closeLimit(hist[i], meta.board, meta.stStatus).isLimitDown) {
         consecutiveLimitDowns += 1;
       } else {
         break;
       }
     }
 
-    let threeDayPctChg: number | null = null;
-    if (hist.length >= 3) {
-      const base = hist[hist.length - 3].preClose || hist[hist.length - 3].open;
-      if (base > 0) threeDayPctChg = round2(((row.close - base) / base) * 100);
-    }
-
-    let fiveDayPctChg: number | null = null;
-    if (hist.length >= 5) {
-      const base = hist[hist.length-5].preClose;
-      if (base > 0) fiveDayPctChg = round2(((row.close - base) / base) * 100);
-    }
+    const threeDayPctChg=compound(hist,sortedDates,3);
+    const fiveDayPctChg=compound(hist,sortedDates,5);
 
     let volExpansionRatio: number | null = null;
     if (hist.length >= 2) {
@@ -1528,8 +1510,8 @@ export function computeMarketSectorStructure(
       )
       .slice(0, 8);
 
-    const topGainerPct = gainersPool[0]?.row.pctChg ?? Math.max(...secPcts);
-    const worstLoserPct = losersPool[0]?.row.pctChg ?? Math.min(...secPcts);
+    const topGainerPct = Math.max(...secPcts);
+    const worstLoserPct = Math.min(...secPcts);
     const dispersionPct = round2(Math.max(0, topGainerPct - worstLoserPct));
 
     const regime = classifySectorRegimeState({
@@ -1629,7 +1611,9 @@ export function computeMarketSectorStructure(
       turnoverRankMap.set(sortedByTurnover[ri].row.symbol, sortedByTurnover.length === 1 ? 1 : ri / denomRank);
     }
     for (const m of members) {
-      if (m.isNewIpo) continue;
+      if (m.isNewIpo || riskName(m.meta.name)) continue;
+      const bars=historyBySymbol.get(m.row.symbol)??[];
+      if(bars.length!==5||bars.some((x,i)=>i>0&&Math.abs(x.preClose-bars[i-1].close)>.005))continue;
       const cand = evaluateOversoldBounceCandidate({
         symbol: m.row.symbol,
         name: m.meta.name,
@@ -1737,17 +1721,16 @@ export function computeMarketSectorStructure(
       return catOrder[a.category] - catOrder[b.category] || b.sectorCount - a.sectorCount;
     });
 
-  // Whole-market Top 12 Gainers & Top 12 Losers (normal non-new-IPO stocks with meaningful turnover)
-  const normalStocks = enrichedAll.filter((e) => !e.isNewIpo && e.meta.stStatus === 'NORMAL');
-  const marketPool = normalStocks.length >= 10 ? normalStocks : enrichedAll;
+  // Research receives both tails of the same unfiltered close used by the explorer.
+  const marketPool = enrichedAll;
   const marketTopGainers = [...marketPool]
     .filter((e) => e.row.pctChg > 0)
-    .sort((a, b) => b.row.pctChg - a.row.pctChg || b.turnoverCny - a.turnoverCny)
+    .sort((a, b) => b.row.pctChg - a.row.pctChg || b.turnoverCny - a.turnoverCny || a.row.symbol.localeCompare(b.row.symbol))
     .slice(0, 12)
     .map((e) => toMove(e, 'GAINER'));
   const marketTopLosers = [...marketPool]
     .filter((e) => e.row.pctChg < 0)
-    .sort((a, b) => a.row.pctChg - b.row.pctChg || b.turnoverCny - a.turnoverCny)
+    .sort((a, b) => a.row.pctChg - b.row.pctChg || b.turnoverCny - a.turnoverCny || a.row.symbol.localeCompare(b.row.symbol))
     .slice(0, 12)
     .map((e) => toMove(e, 'LOSER'));
 
@@ -1776,7 +1759,7 @@ export function computeMarketSectorStructure(
   // Compute daily market turnovers chronologically for relative 5D volume ratio
   const dailyTurnoversChrono = sortedDates.map((d) =>
     (input.marketDailyByDate[d] ?? []).reduce(
-      (acc, r) => acc + (r.amountCny > 0 ? r.amountCny : r.close * r.volumeLots * 100),
+      (acc, r) => acc + (r.amountCny),
       0,
     ),
   );
@@ -1791,7 +1774,7 @@ export function computeMarketSectorStructure(
       const m = resolveMeta(r.symbol, input.instrumentMetaMap);
       if (!m.industry || m.industry === '未分类' || m.industry === '市场基准指数') continue;
       const cur = prevSecSum.get(m.industry) ?? { sum: 0, cnt: 0 };
-      cur.sum += clamp(r.pctChg, -20, 20);
+      cur.sum += r.pctChg;
       cur.cnt += 1;
       prevSecSum.set(m.industry, cur);
     }
@@ -2028,18 +2011,3 @@ export function buildSectorConstituentChartPoints(
     points,
   };
 }
-
-
-export const marketReturnBuckets: Array<{ id: string; label: string; tone: 'up' | 'down' | 'flat'; test: (p: number) => boolean }> = [
-    { id: 'drop_gt7', label: '≤-7%', tone: 'down', test: (p) => p <= -7 },
-    { id: 'drop_5_7', label: '-7~-5%', tone: 'down', test: (p) => p > -7 && p <= -5 },
-    { id: 'drop_3_5', label: '-5~-3%', tone: 'down', test: (p) => p > -5 && p <= -3 },
-    { id: 'drop_1_3', label: '-3~-1%', tone: 'down', test: (p) => p > -3 && p <= -1 },
-    { id: 'drop_0_1', label: '-1~0%', tone: 'down', test: (p) => p > -1 && p < 0 },
-    { id: 'flat', label: '平盘', tone: 'flat', test: (p) => p === 0 },
-    { id: 'rise_0_1', label: '0~+1%', tone: 'up', test: (p) => p > 0 && p < 1 },
-    { id: 'rise_1_3', label: '+1~+3%', tone: 'up', test: (p) => p >= 1 && p < 3 },
-    { id: 'rise_3_5', label: '+3~+5%', tone: 'up', test: (p) => p >= 3 && p < 5 },
-    { id: 'rise_5_7', label: '+5~+7%', tone: 'up', test: (p) => p >= 5 && p < 7 },
-    { id: 'rise_gt7', label: '≥+7%', tone: 'up', test: (p) => p >= 7 },
-  ];

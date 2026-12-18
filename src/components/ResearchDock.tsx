@@ -1,3 +1,4 @@
+import {minuteMode} from '../core/terminalResearch';
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { ArrowUpRight, ChartNoAxesCombined, FileText, History, RefreshCw, ShieldCheck, Star } from 'lucide-react';
 import type { WorkspaceContext } from '../core/workspace';
@@ -201,9 +202,11 @@ export function ResearchDock({ ctx, transfer, configured, watched, onToggleWatch
   const [question, setQuestion] = useState('');
   const [memoryOnly, setMemoryOnly] = useState(false);
   const controller = useRef<AbortController | null>(null);
-  const minute = ctx.space==='terminal' && /^m-(intraday|1|5|15|30|60)$/.test(ctx.view) ? ctx.view.slice(2) : '';
-  const label = minute ? (minute==='intraday'?'分时':minute+' 分钟')+' · '+(ctx.minuteDate||'默认交易日')+' · 不复权 · Tushare stk_mins' : chartLabel(ctx);
-  const key = chartKey(ctx) + '|' + ctx.portfolio + (minute?'|m-'+minute+'|'+(ctx.minuteDate??''):'');
+  const minute=ctx.space==='terminal'?minuteMode(ctx.view):'';
+  const aggregated=ctx.space==='terminal'&&ctx.view.startsWith('months-');
+  const viewOnly=!!minute||aggregated||ctx.adjustment==='HFQ';
+  const label = aggregated?ctx.view.slice(7)+' 月合成 · 未传入行情':minute ? (minute==='intraday'?'分时':minute+' 分钟')+' · '+(ctx.minuteDate||'默认交易日')+' · 不复权 · Tushare' : chartLabel(ctx);
+  const key = chartKey(ctx) + '|' + ctx.portfolio+(aggregated?ctx.view:'') + (minute?'|m-'+minute+'|'+(ctx.minuteDate??''):'');
   const received=useRef('');
   useEffect(()=>{
     if(!transfer || received.current===transfer.id || transfer.id!==ctx.task)return;
@@ -226,7 +229,7 @@ export function ResearchDock({ ctx, transfer, configured, watched, onToggleWatch
   }, [jobs]);
 
   async function execute(tool: Tool) {
-    if (controller.current || (minute && tool==='interval')) return;
+    if (controller.current || (viewOnly && tool==='interval')) return;
     const request = new AbortController();
     controller.current = request;
     const job: Job = { key, tool, id: crypto.randomUUID(), started: Date.now() };
@@ -257,7 +260,7 @@ export function ResearchDock({ ctx, transfer, configured, watched, onToggleWatch
       : current?.result?.news?.filter(a=>/^\d{4,32}$/.test(a.announcementId)).map(a => `巨潮公告编号 ${a.announcementId} · 采集 ${stamp(a.receivedTime)} 上海时间`).join('\n') || '';
     onDeep([ctx.symbol, label, ctx.sector, minute?'仅提供分钟周期上下文，未传入分钟数据。':'', basis,
       question.trim() || '请核对最新公告与区间行情，列出支持证据、反例和数据缺口。'].filter(Boolean).join('\n'),
-      m&&!minute?{symbol:ctx.symbol,timeframe:ctx.timeframe,adjustment:ctx.adjustment,syncedAt:m.syncedAt,bars:m.bars}:undefined);
+      m&&!viewOnly?{symbol:ctx.symbol,timeframe:ctx.timeframe,adjustment:ctx.adjustment,syncedAt:m.syncedAt,bars:m.bars}:undefined);
   };
 
   return <section className="rd" aria-label="上下文研究">
@@ -266,13 +269,13 @@ export function ResearchDock({ ctx, transfer, configured, watched, onToggleWatch
         <Star size={14} fill={watched ? 'currentColor' : 'none'} />{watched ? '已加入自选' : '加入自选'}</button></div>
       <h2>{ctx.symbol} <span>{ctx.sector}</span></h2>
       <small>{label}</small>
-      {minute && <small>分钟图仅供回看，区间研究请切回日、周或月线。</small>}
+      {viewOnly && <small>区间取证仅开放不复权或前复权的日、周、月线。</small>}
       {ctx.asOf && <small>工作区时点 {ctx.asOf}</small>}
       {ctx.portfolio && <small>组合 {ctx.portfolio}</small>}
     </header>
     <div className="rd-tools">{(Object.keys(tools) as Tool[]).map(id => {
       const Icon = tools[id].icon;
-      return <button key={id} disabled={busy || (!!minute && id==='interval')} onClick={() => void execute(id)}>
+      return <button key={id} disabled={busy || (viewOnly && id==='interval')} onClick={() => void execute(id)}>
         <Icon size={15}/>{tools[id].label}</button>;
     })}</div>
     <div className="rd-body" key={key + current?.id}>

@@ -1,4 +1,5 @@
 import {DatabaseSync} from 'node:sqlite';
+import {observe,type Point} from '../core/marketObservation.ts';
 import type {Express} from 'express';
 import {parseAShareSymbol} from '../core/ashareRules.ts';
 import {BROAD_INDEX_CATALOG} from '../core/marketSectorEngine.ts';
@@ -10,7 +11,8 @@ import type {InvestmentStore} from './storage.ts';
 const period=10000;
 const expectedIndices=BROAD_INDEX_CATALOG.length;
 type Session=ReturnType<typeof liveSession>;
-type View={session:Session;rows:Map<string,Quote>;indices:Quote[];latest:string|null;oldest:string|null;board?:ReturnType<typeof summarizeLive>};
+type View={session:Session;rows:Map<string,Quote>;indices:Quote[];latest:string|null;oldest:string|null;board?:ReturnType<typeof summarizeLive>;observation?:Point};
+type Minute=Omit<Point,'industry'|'theme'> & {minute:string;indices:Record<string,number>};
 const reference=(s:Session)=>Date.parse(s.day+'T'+s.reference+'+08:00');
 function distribution(quotes:Iterable<Quote>,ref:number){
   const times=Array.from(quotes,q=>q.eventTime).sort();
@@ -57,6 +59,8 @@ export class MarketFeed {
       CREATE TABLE IF NOT EXISTS source_batches(seq INTEGER NOT NULL,source TEXT NOT NULL,
         detail TEXT NOT NULL,PRIMARY KEY(seq,source));
       CREATE TABLE IF NOT EXISTS maintenance(task TEXT PRIMARY KEY,day TEXT,at TEXT,rows INTEGER,status TEXT);
+      CREATE TABLE IF NOT EXISTS market_minutes(day TEXT,minute TEXT,stamp TEXT,amount REAL,
+        summary TEXT,groups_json TEXT,PRIMARY KEY(day,minute));
       CREATE TABLE IF NOT EXISTS samples(seq INTEGER PRIMARY KEY,quotes TEXT NOT NULL);`);
     this.seq=Number(db.prepare('SELECT MAX(seq) n FROM batches').get()?.n??0);
   }
@@ -112,7 +116,8 @@ export class MarketFeed {
     }:undefined;
     return {state,session,maintenance,latest,oldest,receivedAt:this.receivedAt,valid:rows.size,total,indices:indices.length,
       expectedIndices,lagSeconds,medianLag,p95Lag,seq:this.seq,intervalMs:period,error,indexError,sources,
-      maintenanceError:this.journalError??this.maintenanceError??this.closedIssues,closeDay:this.store.latestCloseDay()};
+      maintenanceError:this.journalError??this.maintenanceError??this.closedIssues,closeDay:this.store.latestCloseDay(),
+      closeSnapshotId:this.store.latestCloseSnapshotId(),expectedCloseDay:this.store.expectedCloseDay(now)};
   }
   read(symbols:string[]):LivePacket {
     const now=this.clock();
@@ -126,7 +131,40 @@ export class MarketFeed {
     const status=this.status(now);
     if(status.error)return {session,quotes:indices,indexError:status.indexError,error:status.error};
     v.board??=summarizeLive([...rows.values()],this.batch!.industries!);
-    return {session,quotes:indices,board:v.board,indexError:status.indexError};
+    return {session,quotes:indices,board:v.board,observation:this.observation(v),indexError:status.indexError};
+  }
+  private observation(v:View){
+    return v.observation??=observe(v.session.day,Array.from(v.rows.values(),q=>({
+      symbol:q.symbol,close:q.lastPrice,preClose:q.prevClose!,high:q.highPrice!,amountCny:q.turnoverCny,
+      upper:null,lower:null,pctChg:q.changePct,
+    })),this.batch?.directory??new Map(),true);
+  }
+  private saveMinute(v:View){
+    const {day}=v.session,stamp=v.latest!,minute=stamp.slice(11,16);
+    const {industry,theme,...stats}=this.observation(v);
+    const indices=Object.fromEntries(v.indices.filter(q=>q.eventTime.slice(11,16)===minute).map(q=>[q.symbol,q.lastPrice]));
+    this.journal.prepare(`INSERT INTO market_minutes VALUES(?,?,?,?,?,?)
+      ON CONFLICT(day,minute) DO UPDATE SET stamp=excluded.stamp,amount=excluded.amount,
+      summary=excluded.summary,groups_json=excluded.groups_json WHERE excluded.stamp>=market_minutes.stamp`)
+      .run(day,minute,stamp,stats.amount,JSON.stringify({...stats,minute,indices}),JSON.stringify({industry,theme}));
+    this.journal.exec('DELETE FROM market_minutes WHERE day < (SELECT DISTINCT day FROM market_minutes ORDER BY day DESC LIMIT 1 OFFSET 24)');
+  }
+  minutes(day:string,prior:string[],end='23:59'){
+    const db=this.journal;
+    const points=db.prepare('SELECT summary FROM market_minutes WHERE day=? ORDER BY minute').all(day)
+      .map(r=>JSON.parse(String(r.summary)) as Minute);
+    const frames=db.prepare('SELECT summary,groups_json FROM market_minutes WHERE day=? AND minute<=? ORDER BY minute DESC LIMIT 10')
+      .all(day,end).reverse().map(r=>({...JSON.parse(String(r.summary)),...JSON.parse(String(r.groups_json))} as Point & {minute:string}));
+    const query=db.prepare('SELECT minute,amount FROM market_minutes WHERE day=?');
+    const past=prior.map(date=>new Map(query.all(date).map(r=>[String(r.minute),Number(r.amount)])));
+    const series=points.map(p=>{
+      const baseline=[1,5,20].map(n=>{
+        const values=past.slice(-n).map(m=>m.get(p.minute));
+        return values.length===n&&values.every(v=>v!=null)?values.reduce((a,b)=>a!+b!,0)!/n:null;
+      });
+      return {...p,baseline};
+    });
+    return {day,series,frames};
   }
   private record(now:Date){
     const db=this.journal,s=this.status(now);
@@ -139,6 +177,7 @@ export class MarketFeed {
         for(const [name,detail] of Object.entries(s.sources))insert.run(this.seq,name,JSON.stringify(detail));
       }
       if(s.valid){
+        if(!s.error&&s.total>0)this.saveMinute(this.view(now));
         const sample=[...this.view(now).rows.values()].map(q=>[q.symbol,q.eventTime,q.lastPrice,q.prevClose,q.volumeLots,q.turnoverCny]);
         db.prepare('INSERT INTO samples VALUES(?,?)').run(this.seq,JSON.stringify(sample));
         db.exec('DELETE FROM samples WHERE seq NOT IN (SELECT seq FROM samples ORDER BY seq DESC LIMIT 3)');
@@ -220,14 +259,16 @@ export class MarketFeed {
         const board=await syncMarketSectorStructure(this.store);
         const valid=board.tradeDate===expected&&this.store.latestCloseDay()===expected&&!['UNAVAILABLE','STALE'].includes(board.dataStatus);
         note('daily',expected,valid?board.marketBreadth.universeCount:0,board.dataStatus);
-        if(!valid){
-          this.closedIssues='daily · 等待 '+expected+' 完整收盘数据';
-          this.nextClose=+current+300000;
+        if(valid&&board.dataStatus==='EOD'){
+          this.closedIssues=undefined;
+          this.checkedClose=expected;
+          this.nextClose=0;
         }else{
-          this.closedIssues=board.dataIssues.length?'收盘截面 · '+board.dataIssues.slice(0,2).join('，'):undefined;
-          if(!this.closedIssues||s.reference<'09:15:00'||new Date(+current+8*3600000).getUTCHours()>=20)
-            this.checkedClose=expected;
-          else this.nextClose=+current+1800000;
+          this.closedIssues='收盘截面 · '+(board.dataIssues.slice(0,2).join('，')||'等待 '+expected+' 完整收盘数据');
+          // Stocks and indices are published separately. Back off overnight, but never
+          // mark an incomplete close as checked just because a cutoff has passed.
+          const completed=this.clock(),hour=new Date(+completed+8*3600000).getUTCHours();
+          this.nextClose=+completed+(expected===s.day&&hour>=15&&hour<18?5:30)*60000;
         }
       }
       if(expected&&this.store.latestCloseDay()===expected&&!liveSession(this.store,this.clock()).active){

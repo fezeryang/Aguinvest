@@ -1,3 +1,4 @@
+import {catalystWindow} from '../../core/catalystWindow';
 import React,{useState} from 'react';
 import type {Basket,Driver,Session,ThemeStudy} from '../../core/strategyThemes';
 import type {StrategyResearch} from '../../core/strategyResearch';
@@ -34,11 +35,9 @@ export function ThemeSignals({study,b,report}:{study:ThemeStudy;b:Basket;report?
   const cited=report?.study?.events.filter(e=>refs.includes(e.id))??[];
   const start=Date.parse(days[0].date+'T00:00:00+08:00');
   const events=study.events.filter(x=>x.themes.includes(b.id)).map(e=>{
-    const t=Date.parse(e.available);
-    const j=days.findIndex(d=>t<closeAt(d));
-    const pub=Date.parse(e.published.length===10?e.published+'T00:00:00+08:00':e.published);
+    const {index:j,status}=catalystWindow(e,days.map(x=>x.date),study.asOf);
     const ref=cited.find(row=>row.url===e.url&&row.title===e.title&&row.published===e.published&&row.hash===e.hash&&row.available===e.available)?.id;
-    return {e,j,old:pub<start||t<start,ref};
+    return {e,j,old:status==='时间待核'||status==='窗口前',ref};
   });
   const options=['可对照','待收盘','反证线索','全部关联',...(report?['AI 引用']:[])];
   const subset=(s:string)=>events.filter(({e,j,old,ref})=>s===options[0]?j>=0&&!old:
@@ -73,13 +72,12 @@ export function ThemeSignals({study,b,report}:{study:ThemeStudy;b:Basket;report?
     </div>
     <div className="ts-events">
       <div className="st-tools"><strong>催化验证</strong>{options.map(s=><button key={s} aria-pressed={kind===s} onClick={()=>{setKind(s);setId('')}}>{s} {subset(s).length}</button>)}</div>
-      {e?<><select aria-label="选择催化线索" value={e.id} onChange={ev=>setId(ev.target.value)}>
-        {choices.map(({e:x,ref})=><option key={x.id} value={x.id}>{ref&&'['+ref+'] '}{x.kind} · {x.title}</option>)}
-      </select>
-      <div className="ts-route"><span>发布 {sourceDate(e)}</span><span>获取 {local(e.available)}</span><span>{active.old?'窗口前已发布':reaction?'首个收盘 '+reaction.d.date.slice(5):'等待下一收盘'}</span></div>
+      {e?<><div className="op-events st-scroll" aria-label="选择催化线索">{choices.map(({e:x})=>
+        <button key={x.id} aria-pressed={e===x} onClick={()=>setId(x.id)}>{x.kind} · {x.title}</button>)}</div>
+      <div className="ts-route"><span>发布 {sourceDate(e)}</span><span>获取 {local(e.available)}</span><span>{active.old?'窗口外或时间待核':reaction?'首个收盘 '+reaction.d.date.slice(5):'等待下一收盘'}</span></div>
       <a className="ts-link" target="_blank" rel="noreferrer" href={e.url}>{e.title} ↗</a>
       <small>{e.source}　{e.basis}　{e.flag} · 标题检索</small>
-      {active.ref&&<small>专题引用 {active.ref} · 已核对标题、原文链接和材料版本。引用可能用于反证。</small>}
+      {active.ref&&<small>专题材料 · 已核对标题、原文链接和材料版本。引用可能用于反证。</small>}
       {reaction?<><button className="ts-reaction" onClick={()=>setDate(reaction.d.date)}>
         <span>较其他组涨幅中位 <b>{delta(reaction.relative)} 点</b></span>
         <span>成交额日变化 <b>{pct(reaction.cash)}</b></span>

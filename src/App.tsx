@@ -1,5 +1,6 @@
+import {minuteMode} from './core/terminalResearch';
 import {Component,type ReactNode,lazy,Suspense,useState,useRef,useEffect,useLayoutEffect,useCallback} from 'react';
-import {LayoutDashboard,CandlestickChart,Radio,ScanSearch,ChartSpline,BriefcaseBusiness,History,Settings2,Star,LockKeyhole} from 'lucide-react';
+import {LayoutDashboard,CandlestickChart,Radio,ScanSearch,ChartSpline,BriefcaseBusiness,History,Settings2,Star,LockKeyhole,BookOpen} from 'lucide-react';
 import {MarketFeedProvider,useAfterClose} from './components/MarketFeedStatus';
 import {WorkstationShell} from './components/WorkstationShell';
 import type {assessWindow} from './core/marketReading';
@@ -29,6 +30,7 @@ const spaces=[
   {id:'terminal',label:'行情终端',icon:CandlestickChart},
   {id:'intel',label:'前瞻情报',icon:Radio},
   {id:'strategy',label:'机会策略',icon:ScanSearch},
+  {id:'stock',label:'个股研究',icon:BookOpen},
   {id:'quant',label:'量化建模',icon:ChartSpline},
   {id:'ledger',label:'组合管理',icon:BriefcaseBusiness},
   {id:'review',label:'预测复盘',icon:History},
@@ -92,7 +94,8 @@ function Workspace(){
   const [stamp,setStamp]=useState<{key:string;at:string}>();
   const {symbol,space,sector,timeframe,adjustment,range,view,portfolio}=ctx;
   const watchIds=watch.map(w=>w.symbol),watched=watchIds.includes(symbol), configured=!!status?.deepseekConfigured;
-  const minute=space==='terminal' && /^m-(intraday|1|5|15|30|60)$/.test(view)?view.slice(2):'';
+  const minute=space==='terminal'?minuteMode(view):'';
+  const months=space==='terminal'&&/^months-([2-9]|1[0-2])$/.test(view)&&timeframe==='month'?Number(view.slice(7)):1;
   const timeKey=[symbol,timeframe,adjustment,range?.from,range?.to,portfolio].join('|');
   const [transfer,setTransfer]=useState<{id:string;key:string;analysis:ReturnType<typeof assessWindow>}>();
   const refreshStatus=()=>json('system/status').then(setStatus).catch(()=>setStatus(undefined));
@@ -111,10 +114,12 @@ function Workspace(){
     setBusy(true);setError('');
     try{
       const next=await json('market-structure/'+(sync?'sync':'snapshot'),sync?{method:'POST'}:undefined);
-      if(sync && (next.snapshot.snapshotId===snapshot?.snapshotId || next.snapshot.dataScope!=='FULL_MARKET_TUSHARE')){
-        setError('同步未取得新的完整行情，保留上次快照。请检查数据源与授权。');
+      if(!next.snapshot)throw Error();
+      if(next.snapshot.dataScope!=='FULL_MARKET_TUSHARE'&&snapshot?.dataScope==='FULL_MARKET_TUSHARE'){
+        setError((next.snapshot.dataIssues?.[0]||'未取得有效收盘数据')+'。保留 '+snapshot.tradeDate+' 收盘快照，仅供复盘。');
         return;
       }
+      if(sync&&next.snapshot.dataStatus==='EOD')setNotice(next.snapshot.tradeDate+' 收盘数据已核对');
       setSnapshot(next.snapshot);
     }catch{setError('无法连接市场数据服务，已载入的数据仅供历史查阅。')}
     finally{setBusy(false)}
@@ -123,7 +128,7 @@ function Workspace(){
     document.documentElement.classList.toggle('dark',!light);
     localStorage.setItem('v4.theme',light?'light':'dark');localStorage.setItem('v4.reverse',reverse?'1':'0');
   },[light,reverse]);
-  useAfterClose(snapshot?.tradeDate,busy,()=>{void load();void loadWatch();void refreshStatus()});
+  useAfterClose(snapshot?.tradeDate,busy,()=>{void load();void loadWatch();void refreshStatus()},snapshot?.snapshotId);
   useEffect(()=>{void load();void loadWatch();const timer=setInterval(refreshStatus,60000);return ()=>clearInterval(timer)},[]);
   useEffect(()=>{void refreshStatus();if(space==='market'){
     json('intelligence/events').then(d=>setEvents(d.events)).catch(()=>setEvents(null));
@@ -145,17 +150,19 @@ function Workspace(){
   return <WorkstationShell active={space} spaces={spaces} onNavigate={id=>go({space:id as Space,view:''})}
     light={light} reverse={reverse} onTheme={()=>setLight(!light)} onReverse={()=>setReverse(!reverse)}
     search={<StockSearchBar compact clearOnSelect placeholder="搜索股票代码、名称或拼音" ariaLabel="全市场搜股" onWatchlistChanged={loadWatch} onSelectSymbol={(id,v)=>go({space:'terminal',symbol:id,sector:v?.industry??''})}/>}
-    context={<><button onClick={()=>terminal(symbol)}>{symbol} · {minute?(minute==='intraday'?'分时':minute+' 分钟'):({day:'日',week:'周',month:'月'}[timeframe]+'线')}</button>
+    context={<><button onClick={()=>terminal(symbol)}>{symbol} · {months>1?months+' 月合成':minute?(minute==='intraday'?'分时':minute+' 分钟'):({day:'日',week:'周',month:'月'}[timeframe]+'线')}</button>
       <button title={watched?'移出自选':'加入自选'} onClick={()=>toggle(symbol)}><Star size={14} fill={watched?'currentColor':'none'}/></button>
       {sector&&<button onClick={()=>go({space:'market'})}>{sector}</button>}
       <button onClick={()=>go({space:'settings'})}><LockKeyhole size={12}/>{status?.killSwitch.active?'已急停':'实盘锁定'}</button></>}
-    aiOpen={ai} onAI={()=>setAI(!ai)} ai={<ResearchDock transfer={space==='terminal' && !minute && transfer?.key===timeKey?transfer:undefined} ctx={{...ctx,asOf:space==='market'?snapshot?.tradeDate:!minute && stamp?.key===timeKey?stamp.at:undefined}}
+    aiOpen={ai} onAI={()=>setAI(!ai)} ai={<ResearchDock transfer={space==='terminal' && !minute && months===1 && transfer?.key===timeKey?transfer:undefined} ctx={{...ctx,asOf:space==='market'?ctx.marketDate??snapshot?.tradeDate:!minute && stamp?.key===timeKey?stamp.at:undefined}}
       configured={configured} watched={watched} onToggleWatch={()=>toggle(symbol)} onTask={task=>go({task},true)} onDeep={deep}/>}>
     {notice&&<div role="status" className="v4-notice">{notice}</div>}
     <WorkspaceBoundary key={space}><Suspense fallback={<div className="v4-inset">正在载入工作区…</div>}>
-    {space==='market'?<MarketBoard {...{ctx,go,snapshot,status,events,busy,error,watch,toggle}} openAI={()=>setAI(true)} refresh={()=>{void refreshStatus();void load(true)}}/>:
-    space==='terminal'?<Terminal onEvidence={inspectEvent} closingBoard={error?undefined:snapshot} darkMode={!light} reverseColors={reverse} requestedSymbol={symbol}
-      minute={minute} minuteDate={ctx.minuteDate} onMinuteDate={minuteDate=>go({minuteDate,task:''})} onMinute={v=>go({view:v?'m-'+v:'',range:undefined,task:''})} timeframe={timeframe} adjustment={adjustment} range={range} onViewChange={v=>go({...v,range:v.range})}
+    {space==='market'?<MarketBoard {...{ctx,go,snapshot,status,events,busy,error,watch,toggle}} research={deep} openAI={()=>setAI(true)} refresh={()=>{void refreshStatus();void load(true)}}/>:
+    space==='terminal'?<Terminal onDeep={deep} onEvidence={inspectEvent} closingBoard={error?undefined:snapshot} darkMode={!light} reverseColors={reverse} requestedSymbol={symbol}
+      portfolio={portfolio} months={months} onMonths={n=>go({view:n>1?'months-'+n:'',timeframe:'month',range:undefined,task:''})}
+      onImpact={()=>go({space:'stock',symbol,view:'impact'})} onDrill={date=>go({view:'m-intraday',minuteDate:date,range:undefined,task:''})}
+      minute={minute} minuteDate={ctx.minuteDate} onMinuteDate={minuteDate=>go({minuteDate,task:''})} onMinute={v=>go({view:v?'m-'+v:'',range:undefined,task:''})} timeframe={timeframe} adjustment={adjustment} range={range} onViewChange={v=>go({...v,range:v.range,...(v.timeframe!==timeframe||minute?{view:''}:{})})}
       onDisclosure={disclosure=>go({space:'intel',view:'',disclosure})}
       onScanSelect={(symbol,range)=>go({symbol,range,sector:'',view:'',task:'',timeframe:'day',adjustment:'QFQ'})}
       onSymbolChange={id=>go({symbol:id,sector:''})} watchlist={watchIds} onToggleWatch={toggle}
@@ -172,10 +179,13 @@ function Workspace(){
       {space==='intel'&&<>{tabs([['','情报发现'],['search','搜索与跟踪'],['impact','个股影响'],['sources','公告与检索'],['events','事件与证据'],['harness','深度研究'],['stock-forecast','个股情景']])}
         {view==='search'?<EventResearch key={symbol} symbol={symbol} go={go}/>:
         view==='impact'?<StockImpactPanel key={symbol} symbol={symbol} onEvidence={inspectEvent} onChart={()=>terminal(symbol)} onResearch={view=>intel(symbol,view)}/>:
-        (!view||eventId)&&!ctx.disclosure?<IntelligenceRadar initialId={eventId} key={symbol+eventId} symbol={symbol} sector={sector} onTerminal={terminal}
+        ctx.disclosure?<Discovery disclosure={ctx.disclosure} {...{symbol,portfolio,go}}/>:
+        (!view||eventId)?<IntelligenceRadar initialId={eventId} key={symbol+eventId} symbol={symbol} sector={sector} onTerminal={terminal}
           onSector={(sector,symbol)=>go({space:'strategy',view:'sector-detail',sector,symbol})}
           onSources={(disclosure)=>go({view:disclosure?'':'sources',disclosure})}/>:view&&view!=='sources'?hub:<Discovery disclosure={ctx.disclosure} {...{symbol,portfolio,go}}/>}</>}
-      {space==='strategy'&&<Strategy requestedSector={sector} requestedSubTab={strategyView}
+      {space==='stock'&&<>{tabs([['','个股影响'],['factor-qa','财报问答'],['harness','深度研究'],['stock-forecast','个股情景']])}
+        {!view||view==='impact'?<StockImpactPanel key={symbol} symbol={symbol} onEvidence={inspectEvent} onChart={()=>terminal(symbol)} onResearch={tab=>intel(symbol,tab)}/>:hub}</>}
+      {space==='strategy'&&<Strategy requestedSector={sector} requestedSubTab={strategyView} requestedReport={strategyView==='ai-diagnosis'&&/^msa-[a-f0-9]{8}$/.test(ctx.task)?ctx.task:undefined}
         deepseekConfigured={configured} navigate={(view,sector)=>go({view,sector})}
         actions={{open:terminal,watch:watchIds,toggle}}/>}
       {space==='quant'&&<Quant requestedSymbol={symbol} onSelection={select} requestNonce={view==='valuation'?1:0}

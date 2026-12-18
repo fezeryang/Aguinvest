@@ -70,6 +70,9 @@ export interface DailyBar {
   high: number;
   low: number;
   volumeLots: number;
+  amountCny?: number;
+  /** Same-session ex-rights reference, in unadjusted CNY. */
+  rawPreClose?: number;
   adjustment: AdjustmentType;
   origin: DataOriginTag;
   source: string;
@@ -281,7 +284,7 @@ export interface NormalizedCompareSeries {
   latestPctChange: number;
   source: string;
   origin: DataOriginTag;
-  points: Array<{ time: string; value: number; close: number }>;
+  points: Array<{ time: string; value: number; close: number; volumeLots?: number }>;
 }
 
 export interface TerminalWorkspacePreset {
@@ -1855,6 +1858,7 @@ export interface SectorRegimeSummaryItem {
 }
 
 export interface MarketSectorStructureSnapshot {
+  priceLimits?:{source:string;covered:number;total:number;dates:string[]};
   snapshotId: string;
   tradeDate: string;
   recentTradeDates: string[];

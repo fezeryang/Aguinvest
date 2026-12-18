@@ -445,6 +445,7 @@ export function parseTushareDailyAndAdj(
       const date = formatYyyymmddToIso(row.trade_date);
       const factor = Number(row.adj_factor);
       if (/^\d{4}-\d{2}-\d{2}$/.test(date) && Number.isFinite(factor) && factor > 0) {
+        if(factorMap.has(date))return [];
         factorMap.set(date, factor);
       }
     }
@@ -459,6 +460,7 @@ export function parseTushareDailyAndAdj(
       low: Number(r.low),
       close: Number(r.close),
       volLots: toFiniteOrNull(r.vol) ?? NaN,
+      amount: toFiniteOrNull(r.amount), preClose: toFiniteOrNull(r.pre_close),
     }))
     .filter(
       (b) =>
@@ -473,12 +475,14 @@ export function parseTushareDailyAndAdj(
   const latestDate = normalized[normalized.length - 1].date;
   const latestAdj = factorMap.get(latestDate) ?? null;
   const useQfq = adjustment === 'QFQ' && latestAdj !== null && latestAdj > 0;
-  if (adjustment === 'QFQ' && (!useQfq || normalized.some(bar => !factorMap.has(bar.date)))) return [];
+  const useHfq = adjustment === 'HFQ';
+  if (adjustment !== 'NONE' && normalized.some(bar => !factorMap.has(bar.date))) return [];
+  if (normalized.some((bar,i)=>i>0 && bar.date===normalized[i-1].date))return [];
 
   const round2 = (v: number) => Math.round((v + Number.EPSILON) * 100) / 100;
 
   return normalized.map((bar) => {
-    const ratio = useQfq
+    const ratio = useHfq ? factorMap.get(bar.date)! : useQfq
       ? factorMap.get(bar.date)! / latestAdj
       : 1;
     return {
@@ -488,9 +492,11 @@ export function parseTushareDailyAndAdj(
       high: round2(bar.high * ratio),
       low: round2(bar.low * ratio),
       volumeLots: Math.round(bar.volLots * 100) / 100,
-      adjustment: useQfq ? 'QFQ' : 'NONE',
+      ...(bar.amount!=null && bar.amount>=0 ? {amountCny:round2(bar.amount*1000)}:{}),
+      ...(bar.preClose!=null && bar.preClose>0 ? {rawPreClose:bar.preClose}:{}),
+      adjustment,
       origin: 'REAL_AUTHORIZED',
-      source: useQfq ? 'Tushare 中转接口 (前复权 QFQ)' : 'Tushare 中转接口 (不复权 NONE)',
+      source: useHfq ? 'Tushare 中转接口 (后复权 HFQ)' : useQfq ? 'Tushare 中转接口 (前复权 QFQ)' : 'Tushare 中转接口 (不复权 NONE)',
     };
   });
 }

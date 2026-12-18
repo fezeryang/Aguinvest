@@ -1,3 +1,4 @@
+import {Segments} from './OpportunityPlot';
 import {LeaderClose} from './LeaderClose';
 import type {MarketSectorStructureSnapshot} from '../../domain/types';
 import React,{useState,useEffect,useRef} from 'react';
@@ -163,7 +164,7 @@ function ReportBody({report:r,pick}:{report:LeaderReport;pick:(symbol:string)=>v
       <div key={label}><strong>{label}</strong><p>{explain(value,r)}</p></div>)}</div>
     <div className="st-notice">下一步核查　{explain(v.verify,r)}</div>
     <Proof report={r} refs={v.refs}/>
-    {more.length>0&&<div><small>补充核对 · 正文编号及提及公司的行情、讨论和挂单样本，未计入全局正式引用。媒体资金统计与 Tushare 主动净额口径不同。</small><Proof report={r} refs={more}/></div>}
+    {more.length>0&&<div><small>补充核对 · 正文编号及提及公司的行情、讨论和挂单样本，供对照。媒体资金统计与 Tushare 主动净额口径不同。</small><Proof report={r} refs={more}/></div>}
     <Compare report={r} pick={pick}/>
     <div className="st-grid">
       {([v.stocks,v.groups] as const).map((list,i)=><div className="ld-notes" key={i}><b>{i?'板块扩散':'龙头与竞争者'} · {list.length}</b>
@@ -305,6 +306,10 @@ function Dashboard({b,report,reports,chooseArchive,open,request,busy,initial,tur
         <div className="ld-title"><b>热门个股</b><input value={q} aria-label="筛选龙头候选" onChange={e=>{query(e.target.value);pick('')}} placeholder="名称、代码、行业"/></div>
         <div className="st-tools">{views.map(m=><button key={m} aria-pressed={m===mode} onClick={()=>{order(m);pick('')}}>{m==='此前连板'&&b.date===b.baseline?'收盘连板':m}</button>)}
           {report&&<button aria-pressed={reviewOnly} onClick={()=>{limit(!reviewOnly);filter('');query('');pick('')}}>仅已研判</button>}
+          {rows.length>1&&<button title="以当前候选排序前四只进入共同交易日对比" onClick={()=>{
+            const ids=rows.slice(0,4).map(v=>v.symbol);
+            sessionStorage.setItem('m02.leaders',JSON.stringify(ids));open(ids[0]);
+          }}>行情对比前 {Math.min(4,rows.length)} 只 ↗</button>}
           {industry&&<button onClick={()=>select()}>清除 {industry} ×</button>}
         </div>
         <div className="ld-scroll" ref={list}>
@@ -320,8 +325,7 @@ function Dashboard({b,report,reports,chooseArchive,open,request,busy,initial,tur
         <small className="ld-foot">量倍按前五日全天均量计算 · 连板截至 {b.baseline} · {rows.length} 只候选</small>
       </div>
       <div className="st-box ld-groups">
-        <div className="ld-title"><b>龙头板块候选</b><select value={byGroup} aria-label="龙头行业排序" onChange={e=>sort(e.target.value)}>
-          {['人气入榜','成交额','涨幅','上涨比例'].map(m=><option key={m}>{m}</option>)}</select></div>
+        <div className="ld-title"><b>龙头板块候选</b><Segments label="龙头行业排序" values={['人气入榜','成交额','涨幅','上涨比例']} value={byGroup} change={sort}/></div>
         <div className="ld-scroll">
           <div className="ld-gr ld-label"><span>行业 / 上涨</span><span>入榜</span><span>均涨幅</span><span>成交亿</span></div>
           {groups.map(g=><button key={g.id} className="ld-gr st-row" aria-pressed={industry===g.industry}
@@ -423,10 +427,10 @@ export function LeaderDesk({open,enabled,close}:{close:MarketSectorStructureSnap
       <div className="st-tools ld-controls">
         {board&&<><Radio size={14}/><strong title={daily?'当日有效日线':('无报价、过期或未通过校验 '+(board.excluded??'未统计')+' 家')}>有效 {board.total} 家</strong><span style={{color:color(1)}}>涨 {board.up}</span><span style={{color:color(-1)}}>跌 {board.down}</span>
           <b>成交 {fmt(board.amount)} 亿</b><small>东财人气 {board.hotAt?time(board.hotAt).replace(/^\d+\//,''):'不可用'} · {board.coverage}/100</small></>}
-        <select aria-label="龙头盘面版本" value={archive} onChange={e=>toggle(e.target.value)}>
-          <option value="">最新盘面</option>
-          {data?.reports.map(r=><option value={r.id} key={r.id}>{r.board.source==='daily'?'收盘':'盘中'} {r.board.date.slice(5)} · 研究 {clock(r.inputAt)}</option>)}
-        </select>
+        <div className="op-archive" aria-label="龙头盘面版本">
+          <button aria-pressed={!archive} onClick={()=>toggle('')}>最新盘面</button>
+          {data?.reports.map(r=><button aria-pressed={archive===r.id} key={r.id} onClick={()=>toggle(r.id)}>{r.board.source==='daily'?'收盘':'盘中'} {r.board.date.slice(5)} · 研究 {clock(r.inputAt)}</button>)}
+        </div>
         {!archive&&<><button aria-pressed={auto} onClick={()=>tick(!auto)}>{auto?'盘中 90 秒':'自动刷新已停'}</button>
           <button disabled={loading} onClick={()=>void load(true)}><RefreshCw size={13}/>{loading?'更新中':'更新盘面'}</button></>}
         {archive?<button className="st-primary" onClick={()=>toggle('')}>返回最新盘面</button>:

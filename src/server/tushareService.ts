@@ -186,7 +186,7 @@ export async function fetchTushareDailyBars(
   const callOptions=requiredClose?{timeoutMs:15000,maxRetries:0}:{timeoutMs:15000};
   const [dailyRes, adjRes] = await Promise.all([
     client.callApi('daily', params, undefined, callOptions),
-    adjustment === 'QFQ' ? client.callApi('adj_factor', params, undefined, callOptions) : null,
+    adjustment !== 'NONE' ? client.callApi('adj_factor', params, undefined, callOptions) : null,
   ]);
   const adjTable = adjRes?.table ?? null;
   for (const table of [dailyRes.table, adjTable]) {

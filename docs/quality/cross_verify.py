@@ -11,6 +11,7 @@ with sync_playwright() as p:
     page.on('pageerror',lambda e:errors.append(str(e)))
     page.on('request',lambda r:errors.append('unexpected research') if r.method=='POST' and 'research' in (r.post_data or '') else None)
     page.goto('http://127.0.0.1:3014/?space=strategy&view=overview',wait_until='domcontentloaded')
+    page.get_by_role('button',name='人气与资金',exact=True).click()
     desk=page.locator('.cx')
     desk.locator('.cx-stock.st-row').first.wait_for()
     def click(text):
@@ -24,15 +25,27 @@ with sync_playwright() as p:
     capture('attention')
     rows=desk.locator('button.cx-stock')
     print('stocks',rows.count(),flush=True)
-    desk.get_by_label('多平台排序').select_option('同花顺')
-    assert rows.first.locator(':scope > *').nth(2).inner_text()=='#1'
+    scan=page.request.get('http://127.0.0.1:3014/api/market-structure/cross-themes').json()['scan']
+    for col,key,title in [(1,'east','东财'),(2,'ths','同花顺')]:
+        matches=[x for x in scan['hot'] if x[key]]
+        toggle=desk.get_by_label('多平台排序').get_by_role('button',name=title,exact=True)
+        if matches:
+            toggle.click()
+            expected=min(matches,key=lambda x:x[key])
+            assert rows.first.locator('strong').inner_text()==expected['name']
+            assert rows.first.locator(':scope > *').nth(col).inner_text().split()[0]=='#'+str(expected[key])
+        else:
+            assert not toggle.count() and '双榜对照不可用' in desk.inner_text()
+            assert all(v=='—' for v in rows.locator(':scope > :nth-child('+str(col+1)+')').all_inner_texts())
+            print('Missing ranking correctly withheld',title)
     desk.get_by_label('按股票或行业筛选').fill(rows.first.locator('strong').inner_text())
     assert rows.count()==1
     click('场外申赎')
     assert desk.locator('.cx-fundrow a').count()==4
     assert desk.locator('.cx-fundrow i i').count()==16
     capture('funds')
-    click('跨行业主线')
+    page.get_by_role('button',name='题材与催化',exact=True).click()
+    desk.locator('button.cx-topic').first.wait_for()
     topics=desk.locator('button.cx-topic')
     for row in topics.all():
         row.click()
@@ -46,7 +59,11 @@ with sync_playwright() as p:
     click('深度研究')
     if desk.locator('.cx-report').count():
         capture('research')
-        for x in desk.locator('.cx-report button').all():
+        for ref in desk.locator('.cx-report .op-ref').all()[:2]:
+            ref.click()
+            desk.locator('.cx-report .op-fact').wait_for()
+            click('关闭')
+        for x in desk.locator('.cx-report button[aria-pressed]').all():
             x.click()
             assert x.inner_text().split(' · ')[0] in desk.locator('.cx-report summary').last.inner_text()
         desk.locator('.cx-report summary').last.click()
@@ -56,7 +73,8 @@ with sync_playwright() as p:
         assert desk.locator('.cx-sources div').count()>listed
     page.set_viewport_size({'width':1280,'height':800})
     page.get_by_role('button',name='切换为浅色主题').click()
-    click('多平台人气')
+    page.get_by_role('button',name='主线与龙头',exact=True).click()
+    rows.first.wait_for()
     capture('light')
     page.goto('http://127.0.0.1:3014/?space=strategy&view=themes',wait_until='domcontentloaded')
     topics.first.wait_for()

@@ -1,3 +1,7 @@
+import {reconcileLegacy} from './strategyLimits.ts';
+import {publishRecord} from './strategyPublication.ts';
+import {gzipSync,gunzipSync} from 'node:zlib';
+import type {Opportunity} from '../core/opportunity.ts';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -124,7 +128,12 @@ export class InvestmentStore {
     const day=this.db.prepare('SELECT max(trade_date) as day FROM board_closes').get()?.day;
     return typeof day==='string'?day:undefined;
   }
+  latestCloseSnapshotId(){
+    const id=this.db.prepare('SELECT snapshot_id FROM market_sector_snapshots ORDER BY synced_at DESC LIMIT 1').get()?.snapshot_id;
+    return typeof id==='string'?id:undefined;
+  }
   private readonly db: DatabaseSync;
+  strategyHistoryDb?:DatabaseSync;
 
   constructor(dbPath: string, private readonly relayOnly = false) {
     if (dbPath !== ':memory:') {
@@ -148,6 +157,8 @@ export class InvestmentStore {
         VALUES(NEW.symbol,NEW.report_date,NEW.updated_at,NEW.payload_json); END;
 `);
     for(const op of ['UPDATE','DELETE'])this.db.exec(`CREATE TRIGGER IF NOT EXISTS lock_financial_versions_${op} BEFORE ${op} ON financial_statement_versions BEGIN SELECT RAISE(ABORT,'immutable financial version'); END;`);
+    this.db.exec('CREATE TABLE IF NOT EXISTS strategy_rejections(id TEXT PRIMARY KEY, stamp TEXT, reason TEXT, diagnostic BLOB)');
+    this.db.exec('CREATE TABLE IF NOT EXISTS opportunity_close (slot INTEGER PRIMARY KEY, snapshot TEXT, body BLOB)');
     this.db.exec('CREATE TABLE IF NOT EXISTS current_listings(symbol TEXT PRIMARY KEY)');
     this.seedDefaults();
     // Connection-local read views isolate old vendor history without deleting archived ticks or account facts.
@@ -1062,6 +1073,26 @@ export class InvestmentStore {
 
   setWatchlist(symbol: string, inWatchlist: boolean) {
     this.upsertInstrument(symbol, undefined, inWatchlist);
+  }
+
+  terminalDirectory(){
+    const market=this.getCurrentMarket();
+    const expected=this.expectedCloseDay();
+    const rows=this.db.prepare(`SELECT i.*, c.close AS latest_price,c.pre_close AS latest_prev_close,
+      c.trade_date AS latest_updated_at, d.volume_lots, f.turnover_rate_pct, f.volume_ratio
+      FROM ${this.relayOnly?'relay_directory':'instruments'} i
+      LEFT JOIN board_closes c ON c.symbol=i.symbol AND c.trade_date=?
+      LEFT JOIN daily_bars d ON d.symbol=i.symbol AND d.trade_date=c.trade_date AND d.timeframe='day'
+        AND d.adjustment='NONE' AND d.origin='REAL_AUTHORIZED' AND d.source LIKE 'Tushare %'
+      LEFT JOIN stock_daily_basic f ON f.symbol=i.symbol AND f.trade_date=c.trade_date
+        AND f.origin='REAL_AUTHORIZED' AND f.source LIKE 'Tushare %'
+      WHERE i.list_date<>'' AND i.listing_status='LISTED' AND i.industry<>'市场基准指数'
+      ORDER BY i.in_watchlist DESC,i.symbol`).all(expected??'');
+    return rows.map(r=>{
+      const item=this.mapInstrumentRow(r,market,expected),q=market?.get(item.symbol);
+      return {...item,volumeLots:market?q?.volumeLots??null:r.volume_lots,
+        turnoverCny:q?.turnoverCny??null,turnover:market?null:r.turnover_rate_pct,ratio:market?null:r.volume_ratio};
+    });
   }
 
   listInstruments(
@@ -3065,16 +3096,17 @@ export class InvestmentStore {
     industry: string;
     board: WatchlistInstrument['board'];
     stStatus: WatchlistInstrument['stStatus'];
+    listed:string;
   }> {
     const rows = this.db
       .prepare(
-        `SELECT symbol, name, industry, board, st_status
+        `SELECT symbol, name, industry, board, st_status, list_date
          FROM ${this.relayOnly ? 'relay_directory' : 'instruments'}
          WHERE industry != '市场基准指数'`,
       )
       .all() as Array<Record<string, unknown>>;
     return rows.map((r) => ({
-      symbol: String(r.symbol),
+      symbol: String(r.symbol),listed:String(r.list_date??""),
       name: String(r.name),
       industry: String(r.industry || '未分类'),
       board: String(r.board) as WatchlistInstrument['board'],
@@ -3264,9 +3296,19 @@ export class InvestmentStore {
   // ============================================================================
 
   // A directory price is a dated reference close. It must never become a live tick for risk or trading.
+  private recalculated?:ReturnType<typeof reconcileLegacy>;
+  opportunityBody(snapshot:string) {
+    if(this.recalculated?.snapshot.snapshotId===snapshot&&
+        this.db.prepare('SELECT 1 FROM opportunity_close WHERE slot=1 AND snapshot=?').get(snapshot))return this.recalculated.body;
+    return this.db.prepare('SELECT body FROM opportunity_close WHERE slot=1 AND snapshot=?').get(snapshot)?.body as Uint8Array|undefined;
+  }
+  opportunity(snapshot:string):Opportunity|undefined {
+    const bytes=this.opportunityBody(snapshot);
+    if(bytes)return JSON.parse(gunzipSync(bytes).toString());
+  }
   saveBoardCoverage(snapshot: MarketSectorStructureSnapshot,
     byDay: Record<string, import('../core/shortTermLeaderEngine.ts').MarketDailyRow[]>,
-    metrics: StockDailyBasicMetrics[]) {
+    metrics: StockDailyBasicMetrics[], detail?:Opportunity) {
     this.db.exec('BEGIN IMMEDIATE');
     try {
       const put = this.db.prepare(`INSERT INTO board_closes VALUES (?,?,?,?,?)
@@ -3283,6 +3325,10 @@ export class InvestmentStore {
         }
       }
       for (const item of metrics) this.saveDailyBasic(item);
+      if(detail){
+        if(detail.snapshotId!==snapshot.snapshotId)throw Error('明细批次不一致');
+        this.db.prepare('INSERT OR REPLACE INTO opportunity_close VALUES(1,?,?)').run(snapshot.snapshotId,gzipSync(JSON.stringify(detail),{level:2}));
+      }
       this.saveMarketSectorSnapshot(snapshot);
       this.db.exec('COMMIT');
     } catch(e) {
@@ -3315,6 +3361,11 @@ export class InvestmentStore {
         `DELETE FROM market_sector_snapshots
          WHERE snapshot_id NOT IN (
            SELECT snapshot_id FROM market_sector_snapshots ORDER BY synced_at DESC LIMIT 5
+         ) AND snapshot_id NOT IN (
+           SELECT snapshot_id FROM (
+             SELECT snapshot_id, trade_date, ROW_NUMBER() OVER (PARTITION BY trade_date ORDER BY synced_at DESC, rowid DESC) AS version
+             FROM market_sector_snapshots WHERE data_scope='FULL_MARKET_TUSHARE'
+           ) WHERE version=1 ORDER BY trade_date DESC LIMIT 260
          )`,
       )
       .run();
@@ -3328,10 +3379,23 @@ export class InvestmentStore {
     try {
       const board=JSON.parse(row.payload_json) as MarketSectorStructureSnapshot;
       if(this.relayOnly && (board.dataScope!=='FULL_MARKET_TUSHARE' || board.indices.some(i=>!i.source.startsWith('Tushare'))))return null;
+      if(!board.priceLimits&&this.strategyHistoryDb){
+        try{
+          if(this.recalculated?.snapshot.snapshotId!==board.snapshotId)this.recalculated=reconcileLegacy(this,board);
+          if(this.recalculated)return structuredClone(this.recalculated.snapshot);
+        }catch{board.coverageNote+=' 涨跌停价档案与本批不一致，涨跌停仅为旧估算。'}
+      }
       return board;
     } catch {
       return null;
     }
+  }
+
+  // Keep failed model responses isolated from published research and all UI/API readers.
+  saveStrategyRejection(id:string,reason:string,diagnostic:unknown){
+    const body=gzipSync(JSON.stringify(diagnostic),{level:2});
+    this.db.prepare('INSERT INTO strategy_rejections VALUES(?,?,?,?)').run(id,new Date().toISOString(),reason,body);
+    this.db.exec('DELETE FROM strategy_rejections WHERE rowid NOT IN (SELECT rowid FROM strategy_rejections ORDER BY rowid DESC LIMIT 5)');
   }
 
   saveMarketSectorAiAnalysis(record: MarketSectorAiAnalysisRecord): void {
@@ -3353,6 +3417,11 @@ export class InvestmentStore {
       );
   }
 
+  strategyOriginal(id:string){
+    const row=this.db.prepare('SELECT payload_json FROM market_sector_ai_analyses WHERE analysis_id=?').get(id);
+    return row?.payload_json as string|undefined;
+  }
+
   listMarketSectorAiAnalyses(limit = 12): MarketSectorAiAnalysisRecord[] {
     const rows = this.db
       .prepare('SELECT payload_json FROM market_sector_ai_analyses ORDER BY created_at DESC LIMIT ?')
@@ -3361,7 +3430,8 @@ export class InvestmentStore {
     for (const r of rows) {
       if (!r.payload_json) continue;
       try {
-        out.push(JSON.parse(r.payload_json) as MarketSectorAiAnalysisRecord);
+        const raw=JSON.parse(r.payload_json) as MarketSectorAiAnalysisRecord;
+        if(raw.research?.version===2)out.push(publishRecord(raw,this.strategyHistoryDb));
       } catch {
         // skip malformed
       }

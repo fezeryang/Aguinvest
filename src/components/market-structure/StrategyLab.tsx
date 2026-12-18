@@ -107,10 +107,8 @@ export function StrategyLab({open}:{open:(s:string)=>void}){
   const available=status?.days.length??0;
   return <section className="lab" aria-label="独立回测">
     <form className="lab-row" onSubmit={e=>{e.preventDefault();void simulate()}}>
-      <label>历史<select disabled={running} value={config.window} onChange={e=>set({...config,window:+e.target.value as LabConfig['window']})}>
-        {[60,130,260].map(x=><option value={x} key={x}>{x} 日</option>)}</select></label>
-      <label>持有<select disabled={running} value={config.hold} onChange={e=>set({...config,hold:+e.target.value as LabConfig['hold']})}>
-        {[1,3,5].map(x=><option value={x} key={x}>{x} 日</option>)}</select></label>
+      <div className="st-tools">历史{([60,130,260] as const).map(x=><button type="button" key={x} disabled={running} aria-pressed={config.window===x} onClick={()=>set({...config,window:x})}>{x} 日</button>)}</div>
+      <div className="st-tools">持有{([1,3,5] as const).map(x=><button type="button" key={x} disabled={running} aria-pressed={config.hold===x} onClick={()=>set({...config,hold:x})}>{x} 日</button>)}</div>
       <label>单边成本<input type="number" min="0" max="100" step="0.1" required disabled={running} value={config.cost} onChange={e=>set({...config,cost:+e.target.value})}/>基点</label>
       <label>卖出另计<input type="number" min="0" max="100" step="0.1" required disabled={running} value={config.sellExtra} onChange={e=>set({...config,sellExtra:+e.target.value})}/>基点</label>
       <span className="lab-flex"/>

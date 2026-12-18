@@ -66,21 +66,27 @@ export function quoteStatus(bundle:MarketTerminalBundle, session=lastCompletedSe
   return {delayed,stale};
 }
 
-export function validateBundle(bundle: MarketTerminalBundle, symbol: string, timeframe: Timeframe) {
-  if (bundle.symbol !== symbol || bundle.timeframe !== timeframe ||
-      (bundle.snapshot && bundle.snapshot.symbol !== symbol) ||
-      (bundle.instrument && bundle.instrument.symbol !== symbol) ||
-      (bundle.dailyBasic && bundle.dailyBasic.symbol !== symbol)) throw new Error('行情返回标的或周期不符，已停止展示');
+export function validateBars(bundle:Pick<MarketTerminalBundle,'bars'|'adjustment'>){
   const today = getShanghaiParts(new Date()).dateStr;
-  if (!['QFQ','NONE'].includes(bundle.adjustment) || !Array.isArray(bundle.bars)) throw new Error('无法核验 K 线口径');
+  if (!['QFQ','HFQ','NONE'].includes(bundle.adjustment) || !Array.isArray(bundle.bars)) throw new Error('无法核验 K 线口径');
   for (const [i, b] of bundle.bars.entries()) {
     if (!validDate(b.date,today) || (i && b.date <= bundle.bars[i - 1].date) ||
-        b.adjustment !== bundle.adjustment || !verified(b) ||
+        b.adjustment !== bundle.adjustment || !verified(b) || (b.amountCny!=null && (!Number.isFinite(b.amountCny)||b.amountCny<0)) ||
         ![b.open,b.high,b.low,b.close,b.volumeLots].every(Number.isFinite) || b.low <= 0 ||
         b.high < Math.max(b.open,b.close) || b.low > Math.min(b.open,b.close) || b.volumeLots < 0) {
       throw new Error('无法核验 Tushare K 线来源、日期、复权或量价');
     }
   }
+  return bundle.bars;
+}
+
+export function validateBundle(bundle: MarketTerminalBundle, symbol: string, timeframe: Timeframe) {
+  if (bundle.symbol !== symbol || bundle.timeframe !== timeframe ||
+      (bundle.snapshot && bundle.snapshot.symbol !== symbol) ||
+      (bundle.instrument && bundle.instrument.symbol !== symbol) ||
+      (bundle.dailyBasic && bundle.dailyBasic.symbol !== symbol)) throw new Error('行情返回标的或周期不符，已停止展示');
+  validateBars(bundle);
+  const today = getShanghaiParts(new Date()).dateStr;
   // Validate quotes independently. A missing quote must not hide verified history.
   const q = bundle.snapshot;
   const event = q?.eventTime?.replace(' Asia/Shanghai','+08:00').replace(' ','T');

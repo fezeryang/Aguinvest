@@ -131,19 +131,31 @@ export function completedSessions(store: InvestmentStore, now = new Date()) {
   return { dates, verified: verified && dates.length === 5 };
 }
 
+// Only expose known failure categories. Relay error bodies can echo request details.
+function requestIssue(err: unknown) {
+  const message = err instanceof Error ? err.message : '';
+  if (/HTTP 429\b|返回错误 \(429\)|限频|频率|限流|访问次数|too many requests/i.test(message)) return '请求受限，请稍后重试';
+  if (/HTTP (401|403)\b|返回错误 \(4010[12]\)|无权|没有.*权限|未授权|token.*(无效|过期|不对|invalid)/i.test(message))
+    return '访问被拒绝，请检查数据源授权';
+  if (/timeout|timed out|aborted|超时/i.test(message)) return '请求超时';
+  return '请求失败';
+}
+
 export async function readMarketWindow(store: InvestmentStore, client: TushareProxyClient) {
   const { dates: recentTradeDates, verified } = completedSessions(store);
   const tradeDate = recentTradeDates.at(-1);
   if (!tradeDate || recentTradeDates.length !== 5) throw new MarketDataError('交易日历不足 5 日');
-  const meta = store.listAllInstrumentShortTermMeta();
+  const meta = store.listAllInstrumentShortTermMeta().filter(m=>!m.listed||m.listed<=tradeDate);
   const instrumentMetaMap = Object.fromEntries(meta.map(item => [item.symbol, item]));
   // A watchlist alone is not a credible denominator for a full-market coverage check.
   if (meta.length < 1000) throw new MarketDataError('证券目录不足，请先同步 Tushare stock_basic');
   const marketDailyByDate: Record<string, MarketDailyRow[]> = {};
   const issues: string[] = verified ? [] : ['trade_cal 未完整核验'];
-  await Promise.all(recentTradeDates.map(async date => {
+  const readDay = async (date: string) => {
     const { table } = await client.callApi('daily', { trade_date: date.replaceAll('-', '') }, DAILY_FIELDS,
-      { timeoutMs: 15_000 }).catch(() => { throw new MarketDataError(`${date} daily 请求失败`); });
+      { timeoutMs: 15_000 }).catch(err => { throw new MarketDataError(`${date} daily ${requestIssue(err)}`); });
+    if (table.code === 0 && !table.data?.has_more && Array.isArray(table.data?.items) && !table.data.items.length)
+      throw new MarketDataError(`${date} 日线暂未返回（daily 0 条）`);
     const rows = parseTushareDailyTableByDate(table, date);
     if (!rows.length || table.data?.has_more || rows.length !== table.data?.items.length)
       throw new MarketDataError(`${date} daily 缺失、截断、重复或含无效记录`);
@@ -151,10 +163,17 @@ export async function readMarketWindow(store: InvestmentStore, client: TusharePr
     if (matched < meta.length * 0.9 || matched < rows.length * 0.9)
       throw new MarketDataError(`${date} daily 与证券目录匹配不足 90%`);
     marketDailyByDate[date] = rows;
-  }));
+  };
+  // The relay can return success with an empty table after the closing bell.
+  // Fetch history only once the target session itself passes coverage checks.
+  await readDay(tradeDate);
+  await Promise.all(recentTradeDates.slice(0, -1).map(readDay));
   const basic = await client.callApi('daily_basic', { trade_date: tradeDate.replaceAll('-', '') },
     'ts_code,trade_date,close,turnover_rate_f,volume_ratio,pe_ttm,pb,ps_ttm,dv_ttm,total_mv,circ_mv',
-    { timeoutMs: 15_000 }).then(r => r.table).catch(() => null);
+    { timeoutMs: 15_000 }).then(r => r.table).catch(err => {
+      issues.push(`daily_basic ${requestIssue(err)}`);
+      return null;
+    });
   const data = basic?.data;
   const dailyBasicMap = basic && !data?.has_more ? parseTushareDailyBasicTable(basic, tradeDate) : {};
   const latest = marketDailyByDate[tradeDate];
@@ -166,7 +185,7 @@ export async function readMarketWindow(store: InvestmentStore, client: TusharePr
   if(missing.length){
     const date=tradeDate.replaceAll('-','');
     const suspension=await client.callApi('suspend_d',{trade_date:date},'ts_code,trade_date,suspend_type')
-      .then(r=>r.table.data).catch(()=>null);
+      .then(r=>r.table.data).catch(err=>{issues.push(`suspend_d ${requestIssue(err)}`);return null});
     if(suspension && !suspension.has_more){
       const [code,day,type]=['ts_code','trade_date','suspend_type'].map(k=>suspension.fields.indexOf(k));
       const stops=new Set(suspension.items.filter(r=>r[day]===date && r[type]==='S').map(r=>r[code]));
@@ -175,7 +194,7 @@ export async function readMarketWindow(store: InvestmentStore, client: TusharePr
     if(suspended.length!==missing.length)issues.push(`目录缺少 ${missing.length} 只日线，停牌核实 ${suspended.length} 只`);
   }
   const matched = latest.filter(row => dailyBasicMap[row.symbol]).length;
-  if (!data || data.has_more || Object.keys(dailyBasicMap).length !== data.items.length || matched < latest.length) {
+  if (basic && (!data || data.has_more || Object.keys(dailyBasicMap).length !== data.items.length || matched < latest.length)) {
     issues.push(`daily_basic 覆盖不足 ${matched}/${latest.length}`);
   }
   const code = data?.fields.indexOf('ts_code') ?? -1;

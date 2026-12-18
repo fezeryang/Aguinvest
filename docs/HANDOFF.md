@@ -1,5 +1,36 @@
 # HANDOFF.md — 跨会话恢复与交接入口
 
+## 2026-12-18 · M03 机会策略 · 收盘后复核
+
+从[元器件重算版](http://127.0.0.1:3014/?space=strategy&view=ai-diagnosis&task=msa-2ab5299e)进入。先查[诊断修订说明](./agents/M03_DIAGNOSIS.md)与[初版产品方案](./agents/M03_UPGRADE.md)。strategyLimits.ts 核对日线和限价，strategyVerification.ts 验证冻结材料，strategyPublication.ts 和 crossPublication.ts 生成事实与验证条件。原报告在本机保留，只在“两轮复核”中手动下载审计原稿。使用[验收命令](./quality/ACCEPTANCE.md)重放，不发模型请求。
+
+收盘和逐股明细同事务保存。接口 409 时重载当前批次。日线归档可能晚于收盘，需在独立回测同步最近五日后再做独立核对。跨行业榜单超过 15 分钟会过期。采集与研究分开，已有两次元器件双轮实测授权均已用完。研究拒稿仅供本地诊断，不能并入报告。
+
+## 2026-12-18 · M02 第二轮修订
+
+从行情终端顶部的监控和版本库进入工作站功能。行情服务与研究调度分别见 marketFeed.ts、terminalResearch.ts 和 terminalBenchmarks.ts。监控及版本库写入测试使用 m02_workstation.py 的内存数据库。若分钟源限流，分开运行 m02_research.py 的分钟路径，保留缺口标记。 见[逐项核对与数据权限清单](./agents/M02_REVISION.md)。
+
+
+## 2026-12-18 · M02 行情终端
+
+从 /?space=terminal&symbol=600519.SH 进入。主入口为 MarketTerminalPanel、PriceDesk 与 ChartSurface。依次运行 docs/quality/m02_desktop.py、m02_paths.py 和 m02_resize.py。若遇 429，先核对缺少复权因子的证券，切勿混合口径。扩展布局、阶段和标注在当前浏览器。见[实现、验证与限制](./agents/M02_TERMINAL.md)。
+
+## 2026-12-17 · M01 图表交互
+
+前端入口为 `BoardIndices.tsx` 和 `MarketPlot.tsx`，图形计算见 `plotGeometry.ts`。运行 `python -X utf8 docs/quality/m01_charts.py` 需当日有分时及至少 20 个指数收盘记录。12 月 17 日上证仅有 13:52 至 15:00 的部分记录，不能按完整交易时段解读。截图在 `../.acceptance/m01-charts/`。
+
+## 2026-12-17 · M01 六个工作区
+
+从 `/?space=market&view=rotation` 和 `/?space=market&view=history&date=2026-12-10` 验证。复测用 `python -X utf8 docs/quality/m01_workspaces.py`。下一交易日核对同分钟可比样本、实际上下限价归档和 daily_basic 字段覆盖，盘中规则估算与实际收盘限价分开。见[交接与口径](agents/M01_WORKSPACES.md)。
+
+## 2026-12-17 · M01 市场指挥台桌面优化
+
+先在 3014 打开市场总览，检查盘中与收盘日期，再用 `python -X utf8 docs/quality/m01_desktop.py` 回归。可用 `--out` 另存截图和指标。桌面测试依赖本机有效收盘截面与 Chrome。检查「行业轮动 → 对比」和分栏刷新保留。盘中受限时保留来源和日期，榜单只含行业领涨领跌样本。见[界面与实测记录](agents/M01_BOARD.md)。
+
+## 2026-12-17 · FEED-01 收盘复核
+
+从 `./workstation.ps1 status`、`GET /api/market/feed/status` 和 `GET /api/market-structure/snapshot` 开始。下一次真实收盘核对应收日、daily 维护状态、快照 ID、dataIssues 和市场质量事件。15:05 后检查目标日日线是否仍为空、是否分阶段发布、页面是否随同日新版本更新，记录实际重试时间。避免手动连续同步干扰自动批次。旧的 16:02 和 16:32 两份截面只用于历史回放，不能替代新策略实测。盘中按交易时段和重启边界复算，12 月 17 日 #1655 后为午休重启。见[记录与复算命令](agents/MARKET_FEED.md)。
+
 ## 2026-12-16 · 多平台人气与跨行业主线
 
 先只读 GET /api/market-structure/cross-themes，核对 scan.id 与 report.scanId。prior 用于旧报告。更新数据与发起计费研究分开。回归 python -X utf8 docs/quality/cross_verify.py。见[研究与验证记录](agents/STRATEGY_05.md)。

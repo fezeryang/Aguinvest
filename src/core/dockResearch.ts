@@ -130,7 +130,7 @@ export function checkCandidate(row: ResearchCandidate, symbol: string, portfolio
   const { id, savedAt, scope, metrics, disclosure } = row;
   if (!id || typeof id !== 'string' || !Number.isFinite(savedAt) || savedAt > now || scope.symbol !== symbol
     || row.portfolio !== portfolio || !['day','week','month'].includes(scope.timeframe)
-    || !['QFQ','NONE'].includes(scope.adjustment)) throw Error('候选标的、组合或保存时间异常。');
+    || !['QFQ','HFQ','NONE'].includes(scope.adjustment)) throw Error('候选标的、组合或保存时间异常。');
   const checked = inspectInterval({ ...scope, bars: metrics.bars, syncedAt: metrics.syncedAt }, scope, savedAt);
   if (!isTushareSource(checked.sources) || checked.origin === 'REAL_PUBLIC_PROBE') throw Error('候选来源与行情终端不符。');
   if (checked.count !== metrics.count || checked.from !== metrics.from || checked.to !== metrics.to)

@@ -16,6 +16,8 @@ import type {
 } from '../domain/types.ts';
 
 export interface MarketDailyRow {
+  // undefined denotes a legacy estimate. null means no defensible limit price.
+  limits?:{upper:number;lower:number}|null;
   symbol: string;
   tradeDate: string; // YYYY-MM-DD
   open: number;

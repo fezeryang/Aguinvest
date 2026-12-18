@@ -41,6 +41,10 @@ export function aggregateHistory(bars:DailyBar[], timeframe:Timeframe):DailyBar[
       last.high=Math.max(last.high,b.high);
       last.low=Math.min(last.low,b.low);
       last.close=b.close;
+      if(last.amountCny!=null&&b.amountCny!=null)last.amountCny+=b.amountCny;
+      else delete last.amountCny;
+      if(b.rawPreClose!=null)last.rawPreClose=b.rawPreClose;
+      else delete last.rawPreClose;
       last.date=b.date;
       last.volumeLots=Math.round((last.volumeLots+b.volumeLots)*100)/100;
     }

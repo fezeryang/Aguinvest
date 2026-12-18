@@ -19,7 +19,9 @@ export type CrossScan={
   lastEast?:{at:string;ranks:Record<string,number>};
 };
 export type CrossFinding={id:string;symbol:string|null;status:string;evolution:string;driver:string;counter:string;test:string;refs:string[]};
-export type CrossReport={id:string;scanId:string;at:string;hash:string;tokens:number;model:string;
+export type CrossReport={mode?:'model'|'recomputed';
+  decision?:{value:{focus:string|null;picks:{id:string;symbol:string|null}[];plans:import('./strategyResearch').ResearchPlan[]};seal:string};
+  id:string;scanId:string;at:string;hash:string;tokens:number;model:string;
   market:string;attention:string;funds:string;review:string;focus:string|null;findings:CrossFinding[];
   sources:{id:string;text:string;url?:string}[]};
 export type CrossView={scan:CrossScan|null;report:CrossReport|null;phase:string;error:string;prior?:CrossScan|null;off?:OffMarket};

@@ -35,7 +35,7 @@ function sma(vals: readonly number[], period: number): number | null {
   return s / period;
 }
 
-function emaSeries(vals: readonly number[], period: number): number[] {
+export function emaSeries(vals: readonly number[], period: number): number[] {
   if (vals.length === 0) return [];
   const k = 2 / (period + 1);
   const out: number[] = [vals[0]];

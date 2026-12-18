@@ -35,6 +35,26 @@ function setup(){
   store.attachMarketFeed(()=>feed.current(),()=>feed.read([]));
   return {store,clock,feed};
 }
+test('minute summaries use valid source minutes, replace same-minute updates and reject partial batches',async()=>{
+  const {store,feed,clock}=setup();
+  try{
+    await feed.collect();
+    clock.sample='14:00:13';await feed.collect();
+    const first=feed.minutes(day,[]);
+    assert.equal(first.series.length,1);
+    assert.equal(first.series[0].minute,'14:00');
+    assert.deepEqual(first.series[0].baseline,[null,null,null]);
+    assert.equal(first.series[0].amount,330000);
+    assert.equal(first.series[0].n,feed.read([]).observation?.n);
+    clock.time=at('14:01:20');clock.sample='14:01:10';clock.size=1;
+    await feed.collect();
+    assert.equal(feed.minutes(day,[]).series.length,1);
+    clock.size=3;await feed.collect();
+    assert.equal(feed.minutes(day,[]).frames.length,2);
+    assert.deepEqual(feed.minutes(day,[],'14:00').frames.map(p=>p.minute),['14:00']);
+    assert.equal(feed.minutes('2026-12-14',[]).frames.length,0);
+  }finally{store.close()}
+});
 test('one collected batch serves terminal, directory, panorama, holdings and risk without any reader hitting the provider',async t=>{
   t.mock.timers.enable({apis:['Date'],now:+at('14:00:20')});
   const {store,clock,feed}=setup();

@@ -1,3 +1,5 @@
+import {catalystWindow} from '../../core/catalystWindow';
+import {Segments,Tint} from './OpportunityPlot';
 import React,{useEffect,useState} from 'react';
 import {RefreshCw,Sparkles} from 'lucide-react';
 import {Fold,time,color,pct,Heat} from './StrategyCharts';
@@ -39,14 +41,15 @@ function Popularity({scan:s,open,topic}:{scan:CrossScan;open:Open;topic?:Topic})
   rows.sort((a,b)=>value(b)-value(a));
   const times=s.thsTime.split(' / ').sort();
   const matches=s.hot.filter(x=>x.east&&x.ths).length;
+  const both=s.hot.some(x=>x.east)&&s.hot.some(x=>x.ths);
+  const options=[...(both?['双榜优先']:[]),...(s.hot.some(x=>x.east)?['东财']:[]),...(s.hot.some(x=>x.ths)?['同花顺']:[]),
+    '成交额','涨幅',...(s.hot.some(x=>x.net!=null)?['主动净额']:[]),...(s.hot.some(x=>x.margin!=null)?['融资净买']:[])];
   return <div className="cx-list">
     <div className="st-tools">
-      <strong>{topic?topic.name+' · '+topic.industries+' 个行业':'双榜重合 '+matches+' 只'}</strong>
+      <strong>{topic?topic.name+' · '+topic.industries+' 个行业':both?'双榜重合 '+matches+' 只':'双榜对照不可用'}</strong>
       <small>东财 {clock(s.eastAt)}　同花顺 {s.thsTime?times[0]+'–'+times.at(-1)!.slice(-8):'不可用'}</small>
       <input aria-label="按股票或行业筛选" value={term} onChange={e=>find(e.target.value)} placeholder="股票 / 行业"/>
-      <select aria-label="多平台排序" value={sort} onChange={e=>order(e.target.value)}>
-        {['双榜优先','东财','同花顺','成交额','涨幅','主动净额','融资净买'].map(x=><option key={x}>{x}</option>)}
-      </select>
+      <Segments label="多平台排序" values={options} value={options.includes(sort)?sort:options[0]} change={order}/>
     </div>
     <div className="cx-stocktable st-scroll">
       <div className="cx-stock st-label">{['个股 · '+rows.length,'东财','同花顺','热度值','收盘涨跌','成交亿','量万手','主动亿','融资净买亿','盘中涨跌'].map(x=><span key={x}>{x}</span>)}</div>
@@ -59,7 +62,7 @@ function Popularity({scan:s,open,topic}:{scan:CrossScan;open:Open;topic?:Topic})
       </button>)}
       {!rows.length&&<small>未匹配到股票</small>}
     </div>
-    <small>热度值来自同花顺。先按上榜数从多到少，再按名次和从小到大。{s.lastEast&&'箭头对比东财 '+clock(s.lastEast.at)+' 采样。'}横线表示未入榜或缺数据。点击个股查看行情。</small>
+    <small>{both?'默认按上榜数从多到少，再按名次和从小到大。':'缺少可比榜单，仅列已取得的记录。'}{s.lastEast&&'箭头对比东财 '+clock(s.lastEast.at)+' 采样。'}横线表示未入榜或缺数据。点击个股查看行情。</small>
   </div>;
 }
 
@@ -74,6 +77,34 @@ function SearchPanel({scan:s}:{scan:CrossScan}){
         <i style={{width:100*x.index/Math.max(1,...s.search.map(x=>x.index))+'%'}}/></div><small>{(x.index/1e4).toFixed(1)}万</small></div>;
     })}{!s.search.length&&<small>热搜 UNAVAILABLE</small>}</div>
   </div>;
+}
+function Catalysts({t,s}:{t:Topic;s:CrossScan}){
+  const [selected,pick]=useState(''),[scope,set]=useState('全部');
+  const rows=t.events.map(e=>({e,...catalystWindow(e,t.days.map(d=>d.date),s.at)}));
+  const list=rows.filter(x=>scope==='全部'||scope===x.status);
+  const active=list.find(x=>x.e.id===selected)??list[0];
+  const d=active&&t.days[active.index],prev=active&&t.days[active.index-1];
+  const e=active?.e;
+  return <div className="op-flow">
+    <div className="st-tools"><strong>{t.name} · 事件时间线</strong>
+      {['全部','可对照','待收盘','时间待核','窗口前'].map(k=>{
+        const n=rows.filter(x=>k==='全部'||x.status===k).length;
+        return <button key={k} disabled={!n} aria-pressed={scope===k} onClick={()=>{set(k);pick('')}}>{k} {n}</button>
+      })}</div>
+    {e?<div className="op-split">
+      <div className="op-events st-scroll">{list.map(x=><button key={x.e.id} aria-pressed={active===x} onClick={()=>pick(x.e.id)}>
+        <small>{clock(x.e.available)} · {x.status} · {x.e.kind} · {x.e.source}</small>
+        <b>{x.e.title}</b></button>)}</div>
+      <div className="op-flow"><div className="st-tools"><b>{e.basis}</b><small>{e.flag} · 标题分类</small></div>
+        <a href={e.url} target="_blank" rel="noreferrer">{e.title} ↗</a>
+        <small>发布 {e.published.length===10?e.published:clock(e.published)}　采集 {clock(e.available)} · 上海</small>
+        {e.excerpt&&<p>{e.excerpt.slice(0,195)}</p>}
+        {d?<div className="op-fact">采集后首个收盘 {d.date}　等权 <Tint n={d.avg}/>　上涨 {d.up}/{d.count}　较前日成交 <Tint n={prev?.amount?100*(d.amount/prev.amount-1):null}/></div>:
+          <div className="op-fact">{active.status==='待收盘'?'在已有收盘后才获知，不能用于解释图中涨跌。':'发布时间不精确、顺序异常或超出窗口，跳过行情匹配。'}</div>}
+        <small>按首次采集时点对齐，全天涨跌含消息之前的交易。文字命中与公司公告均需核对实际业务，无法证明因果。</small>
+      </div>
+    </div>:<small>没有匹配到概念或公司的事件。</small>}
+  </div>
 }
 function Rotation({scan:s,topic:t,select,open}:{scan:CrossScan;topic:Topic;select:(id:string)=>void;open:Open}){
   const lookup=new Map(s.hot.map(x=>[x.symbol,x]));
@@ -104,13 +135,10 @@ function Rotation({scan:s,topic:t,select,open}:{scan:CrossScan;topic:Topic;selec
           </div>)}
         </div>
         <small>柱色随涨跌变化。高亮表示首位换人。{t.search.length?'百度关联 · '+t.search.map(x=>x.title).join(' / '):'本次财经热搜未直接提及该概念。'}</small>
-        <div className="cx-events st-scroll">
-          {t.events.map(e=><a key={e.id} href={e.url} target="_blank" rel="noreferrer" title={e.basis+' · '+e.source+' · 获取 '+clock(e.available)}>
-            <b>{e.kind}</b><span>{e.title}</span><small>{e.published.slice(5,16).replace('T',' ')}</small></a>)}
-          {!t.events.length&&<small>没有匹配到概念或首位公司的事件。</small>}
-        </div>
+        <div className="op-fact">{t.origin.includes('同花顺')?'仅覆盖同花顺热股标签样本，不能代表完整概念。':'按来源所给成分与有效日线交集计算。'}{t.days.at(-1)?.date} 收盘 · {t.days.at(-1)?.count} 家有效。</div>
       </div>
     </div>
+    <Catalysts key={t.id} t={t} s={s}/>
     <details className="cx-more"><summary>{t.name} · 查看 {t.members.length} 只成分的人气与资金</summary>
       <Popularity key={t.id} topic={t} scan={s} open={open}/></details>
   </>;
@@ -125,30 +153,40 @@ function Research({report:r,scan:s,select,initial}:{report:CrossReport;scan:Cros
   const evidence=r.sources.filter(e=>all||f.refs.includes(e.id)||check.extra.includes(e.id));
   const max=Math.max(1,...current.days.map(d=>d.amount));
   const topic=(id:string)=>s.topics.find(t=>t.id===id)?.name;
+  const [proof,see]=useState('');
+  const material=r.sources.find(v=>v.id===proof);
+  const linked=(v:string)=>v.split(/((?<![a-zA-Z0-9])(?:C\d+(?:E\d+)?|N\d+|[FO]\d{6})(?![a-zA-Z0-9]))/).map((id,i)=>{
+    const entry=r.sources.find(x=>x.id===id);
+    if(!entry||i%2===0)return id;
+    const event=s.topics.flatMap(t=>t.events).concat(s.news).find(e=>e.id===id);
+    const label=topic(id)??event?.title??s.hot.find(x=>x.symbol.startsWith(id.slice(1)))?.name??entry.text.split(' · ')[0];
+    return <button className="op-ref" key={i} onClick={()=>see(id)}>{label}</button>;
+  });
   return <div className="cx-report">
-    <div className="st-tools"><strong>V4 Pro · {r.focus?'主线假设　'+topic(r.focus):'暂未确认主线'}</strong><small>材料截至 {clock(s.at)} · 双轮完成 {clock(r.at)} · {r.tokens.toLocaleString()} tokens</small></div>
-    <p>{r.market}</p>
-    <div className="st-tools">{r.findings.map(x=><button key={x.id} aria-pressed={choice===x.id} onClick={()=>{pick(x.id);select?.(x.id)}}>{topic(x.id)} · {x.symbol?s.hot.find(v=>v.symbol===x.symbol)?.name:'龙头待定'}</button>)}</div>
+    <div className="st-tools"><strong>{r.mode==='recomputed'?'归档重算 · 未重调模型':'V4 Pro'} · {r.focus?'原选观察对象　'+topic(r.focus):'暂未确认主线'}</strong><small>材料截至 {clock(s.at)} · 双轮完成 {clock(r.at)} · {r.tokens.toLocaleString()} tokens</small></div>
+    <p>{linked(r.market)}</p>
+    <div className="st-tools">{r.findings.map(x=><button key={x.id} aria-pressed={choice===x.id} onClick={()=>{pick(x.id);see('');select?.(x.id)}}>{topic(x.id)} · {x.symbol?s.hot.find(v=>v.symbol===x.symbol)?.name:'龙头待定'}</button>)}</div>
     <div className="cx-trail">
       <div><b>{current.name}</b><small>{current.origin} · {current.members.length} 只</small><small>上涨家数 / 成交首位</small></div>
       {current.days.map(d=><div key={d.date}><small>{d.date.slice(5)}　{pct(d.avg)}</small>
         <i style={{background:color(d.avg),width:100*d.amount/max+'%'}}/>
         <span>{d.up}/{d.count}　{s.hot.find(v=>v.symbol===d.cash)?.name}</span>
-        <small>成交 {d.amount.toFixed(1)} 亿</small></div>)}
+        <small>成交 {d.amount.toFixed(2)} 亿</small></div>)}
     </div>
     <small>条长表示成交额，颜色随涨跌。{current.origin.includes('同花顺')?'只统计热榜标签股，不能代表完整概念。':''}主动净额与融资均为 {s.date} 收盘数据，不能当作盘中资金。财报数字以披露期为准，未核实单季口径。</small>
     {check.warning&&<div className="st-warn">条件待核　{check.warning}</div>}
     {!!check.missing.length&&<div className="st-warn">未找到正文所引材料　{check.missing.join('、')}</div>}
-    {!!check.extra.length&&<div className="st-warn">正文另提及 {check.extra.join('、')}，未列入模型引用清单。已在下方单列供核对。</div>}
+    {!!check.extra.length&&<div className="st-warn">正文另提及 {check.extra.length} 组材料，已列入下方核对范围。</div>}
     <div className="cx-argument">
-      <div><strong>{f.status}</strong><p>{f.evolution}</p><p><b>催化核查</b>　{f.driver}</p></div>
-      <div><p><b>反证</b>　{f.counter}</p><p><b>后续验证</b>　{f.test}</p></div>
+      <div><strong>{f.status}</strong><p>{linked(f.evolution)}</p><p><b>催化核查</b>　{linked(f.driver)}</p></div>
+      <div><p><b>反证</b>　{linked(f.counter)}</p><p><b>后续验证</b>　{linked(f.test)}</p></div>
     </div>
-    <details><summary>人气、场内外资金与模型复核</summary><p>{r.attention}</p><p>{r.funds}</p><p>{r.review}</p></details>
+    {material&&<div className="op-fact">{material.text} {material.url&&<a href={material.url} target="_blank" rel="noreferrer">原文 ↗</a>} <button onClick={()=>see('')}>关闭</button></div>}
+    <details><summary>人气、场内外资金与模型复核</summary><p>{linked(r.attention)}</p><p>{linked(r.funds)}</p><p>{linked(r.review)}</p></details>
     <details><summary>{topic(f.id)} 引用 {f.refs.length} 组 · 全部入模材料 {r.sources.length} 组</summary>
       <label><input type="checkbox" checked={all} onChange={e=>expand(e.target.checked)}/> 同时显示未引用的材料</label>
       <div className="cx-sources st-scroll">{evidence.map(e=><div key={e.id}>
-        <strong>{f.refs.includes(e.id)?'引用 ':check.extra.includes(e.id)?'正文提及 ':''}{e.id} </strong>{e.text} {e.url&&<a href={e.url} target="_blank" rel="noreferrer">原文 ↗</a>}</div>)}</div>
+        <strong>{f.refs.includes(e.id)?'引用 ':check.extra.includes(e.id)?'正文提及 ':''}</strong>{e.text} {e.url&&<a href={e.url} target="_blank" rel="noreferrer">原文 ↗</a>}</div>)}</div>
       <small>材料 SHA-256 {r.hash}</small>
     </details>
   </div>;
@@ -188,34 +226,38 @@ function Research({report:r,scan:s,select,initial}:{report:CrossReport;scan:Cros
     finally{wait(false)}
   }
   const f=s?.funds;
+  const ready=!!s?.eastAt&&s.hot.some(x=>x.ths)&&!!s.news.length;
   const stale=s&&(s.snapshot!==snapshot||Date.now()-Date.parse(s.at)>900000);
   const quotes=Object.values(s?.intraday??{}).map(x=>x.at).sort();
   return <div className="cx">
-    <Fold id={themes?'crossThemes':'crossRanks'} title="跨行业主线与多平台人气" note={s?'采集 '+clock(s.at)+' · 收盘 '+s.date:'需采集公开数据'}>
+    <Fold id={themes?'crossThemes':'crossRanks'} title={themes?'概念表现与消息时点':'多平台人气与资金'} note={s?'采集 '+clock(s.at)+' · 收盘 '+s.date:'需采集公开数据'}>
       <div className="st-tools">
-        {['多平台人气','跨行业主线','场外申赎','深度研究'].map(x=><button key={x} aria-pressed={tab===x} onClick={()=>show(x)}>{x}</button>)}
+        {(themes?['跨行业主线','深度研究']:['多平台人气','场外申赎']).map(x=><button key={x} aria-pressed={tab===x} onClick={()=>show(x)}>{x}</button>)}
+        {!themes&&<button aria-pressed={tab==='深度研究'} onClick={()=>show('深度研究')}>人气研究档案</button>}
         {s&&<small className={stale?'st-warn':''}>{stale?'STALE · 历史截面，请更新数据':'最新快讯 '+clock(s.pulseAt)}</small>}
         <button className="cx-refresh" disabled={busy||pending} onClick={()=>void run('refresh')}><RefreshCw size={13}/>更新数据</button>
-        <button className="st-primary" disabled={!enabled||!s||pending||busy||!!stale} onClick={()=>void run('research')}><Sparkles size={13}/>V4 Pro 全局双轮 · 计费</button>
+        {themes&&<button className="st-primary" disabled={!enabled||!ready||pending||busy||!!stale} onClick={()=>void run('research')}><Sparkles size={13}/>V4 Pro 全局双轮 · 计费</button>}
       </div>
+      {s&&themes&&!ready&&<small className="st-warn">双榜或事件覆盖不足。保留概念走势和历史研究，当前无法启动模型。</small>}
       {busy&&<small role="status">{view.phase}…　{r&&'以下保留原有报告'}</small>}
       {(err||view?.error)&&<small role="alert" className="st-warn">{err||view?.error}</small>}
       {!s&&<p>点击「更新数据」采集双榜、百度财经热搜、融资、ETF 份额、概念成分与实时情报。采集不调用模型。</p>}
       {s&&t&&f&&<>
-        <div className="cx-kpis">
+        {!themes&&<div className="cx-kpis">
           <div><small>双榜重合 · 东财 / 同花顺</small><strong>{s.eastAt&&s.thsTime?s.hot.filter(x=>x.ths&&x.east).length:'—'} 只</strong><small>各匹配 {s.hot.filter(x=>x.east).length} / {s.hot.filter(x=>x.ths).length} 只</small></div>
           <div><small>财经热搜 · 百度</small><strong>{s.searchAt?s.search.length:'—'} 条</strong><small>{s.topics.filter(x=>x.search.length).length} 个概念标题匹配</small></div>
           <div><small>场内 · 三所融资净买入</small><strong>{signed(f.margin)} 亿元</strong><small>{s.date} 买入减偿还</small></div>
-          <div><small>申赎线索 · ETF 份额变化</small><strong>{signed(f.shares)} 亿份</strong><small>{f.etfs} 只可比 · 增 {f.inc} / 减 {f.dec}</small></div>
+          <div><small>申赎线索 · ETF 份额变化</small><strong>{signed(f.shares)} 亿份</strong><small>{f.shares==null?'当日可比份额缺失':f.etfs+' 只可比 · 增 '+f.inc+' / 减 '+f.dec}</small></div>
           <button onClick={()=>show('深度研究')}><small>V4 Pro · {same?'双轮研究':'同批次'}</small><strong>{same?s.topics.find(x=>x.id===r.focus)?.name??'主线未确认':'待研究'}</strong><small>{r?'查看研究与证据 ↗':'暂无归档'}</small></button>
-        </div>
+        </div>}
+        {!themes&&(!s.thsTime||!s.eastAt||f.margin==null||f.shares==null)&&<small className="st-warn">本批缺少 {[!s.thsTime&&'同花顺榜单',!s.eastAt&&'东财榜单',f.margin==null&&'三所融资',f.shares==null&&'ETF 可比份额'].filter(Boolean).join('、')}。缺失值不计为零。</small>}
         {tab==='场外申赎'?view?.off?<Funds data={view.off} used={!!(same&&s.off&&r.sources.some(x=>x.id.startsWith('O')))}/>:<small>场外样本 UNAVAILABLE · 请更新数据</small>:
         tab==='多平台人气'?<div className="cx-layout"><Popularity scan={s} open={open}/><SearchPanel scan={s}/></div>:
         tab==='跨行业主线'?<>
           <Rotation scan={s} topic={t} select={pick} open={open}/>
           <div className="st-tools"><small>{same?r.findings.find(x=>x.id===t.id)?.status??'本批未单独评述该概念':'仅展示数据，主线待研究'}</small>
             <button onClick={()=>show('深度研究')}>全局结论与反证</button>
-            <button disabled={!enabled||pending||busy||!!stale} onClick={()=>void run('research',t.id)}>纳入{t.name}对照研究 · 计费</button></div>
+            <button disabled={!enabled||!ready||pending||busy||!!stale} onClick={()=>void run('research',t.id)}>纳入{t.name}对照研究 · 计费</button></div>
         </>:r&&(same||view.prior)?<>
           {!same&&<small className="st-warn">历史报告 · 仅对应下列归档时点，与当前截面分开。</small>}
           <Research key={r.id} report={r} scan={same?s:view.prior!} select={same?pick:undefined} initial={same?picked:undefined}/>

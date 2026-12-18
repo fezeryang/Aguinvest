@@ -3,6 +3,7 @@ import test, { type TestContext } from 'node:test';
 import { completedSessions, parseTushareDailyTableByDate } from './marketDailyTables.ts';
 import { TushareProxyClient } from '../core/tushareClient.ts';
 import { BROAD_INDEX_CATALOG } from '../core/marketSectorEngine.ts';
+import { closeWarning } from '../core/marketClose.ts';
 import { InvestmentStore } from './storage.ts';
 import { fetchBroadIndicesWithRegime, getMarketSectorStructureView, syncMarketSectorStructure } from './marketSectorService.ts';
 import { getShortTermRadarView, syncFullMarketShortTermRadar } from './shortTermRadarService.ts';
@@ -93,6 +94,9 @@ function marketFixture(t: TestContext) {
   const { client, calls } = relay((api, params) => {
     const date = params.trade_date;
     if (api === 'daily') {
+      if (date === days.at(-1) && failures.has('empty')) return response(fields, []);
+      if (failures.has('denied')) return new Response('', { status: 403 });
+      if (failures.has('limited')) return Response.json({ code: 429, msg: 'do-not-reflect' });
       if (failures.has('small') && date === days[0]) return response(fields, [bar(date, symbols[0])]);
       return response(fields, symbols.map(s => bar(date, s)), failures.has('partial') && date === days[1]);
     }
@@ -101,6 +105,7 @@ function marketFixture(t: TestContext) {
     if (api === 'top_list') return response('ts_code,trade_date,net_amount,reason',
       [[symbols[0], date, failures.has('top') ? null : 86, '测试']]);
     if (api === 'index_daily') {
+      if (failures.has('late')) return response(fields, history.slice(1).map(d => bar(d, params.ts_code)));
       if (params.ts_code === '000001.SH' && failures.has('index')) throw Error('offline-fixture');
       return response(fields, history.map(d => bar(d, params.ts_code)));
     }
@@ -108,6 +113,46 @@ function marketFixture(t: TestContext) {
   });
   return { store, client, calls, failures };
 }
+
+test('empty close, throttling and denied access retain the snapshot with distinct safe explanations', async t => {
+  const {store,client,calls,failures}=marketFixture(t);
+  const saved=await syncMarketSectorStructure(store,{client});
+  for(const [key,reason] of [['empty',/日线暂未返回（daily 0 条）/],['limited',/请求受限/],['denied',/访问被拒绝/]] as const){
+    t.mock.timers.tick(100);
+    failures.clear();
+    failures.add(key);
+    const before=calls.length;
+    const board=await syncMarketSectorStructure(store,{client});
+    assert.deepEqual(calls.slice(before),['daily']);
+    assert.equal(board.snapshotId,saved.snapshotId);
+    assert.equal(board.dataStatus,'STALE');
+    const reread=(await getMarketSectorStructureView(store)).snapshot;
+    assert.equal(closeWarning(reread),closeWarning(board));
+    assert.match(closeWarning(board),reason);
+    assert.match(closeWarning(board),/保留 .* 收盘快照/);
+    if(key!=='denied')assert.doesNotMatch(closeWarning(board),/授权/);
+    assert.doesNotMatch(JSON.stringify(store.getQualityEvents()),/do-not-reflect/);
+  }
+});
+
+test('index publication updates the close revision without changing the trading day', async t => {
+  const {store,client,failures,calls}=marketFixture(t);
+  failures.add('late');
+  const [initial,concurrent]=await Promise.all([syncMarketSectorStructure(store,{client}),syncMarketSectorStructure(store,{client})]);
+  assert.equal(concurrent.snapshotId,initial.snapshotId);
+  assert.equal(calls.filter(api=>api==='daily').length,5);
+  assert.equal(initial.dataStatus,'INCOMPLETE');
+  assert.match(closeWarning(initial),/指数收盘 0\/8/);
+  assert.equal(store.latestCloseSnapshotId(),initial.snapshotId);
+  t.mock.timers.tick(100);
+  failures.clear();
+  const complete=await syncMarketSectorStructure(store,{client});
+  assert.equal(complete.tradeDate,initial.tradeDate);
+  assert.notEqual(store.latestCloseSnapshotId(),initial.snapshotId);
+  assert.equal(store.latestCloseSnapshotId(),complete.snapshotId);
+  assert.equal(complete.dataStatus,'EOD');
+  assert.equal(closeWarning(complete),'');
+});
 
 test('each EOD carries its own five theme sessions without a second daily download',async t=>{
   const {store,client,calls}=marketFixture(t);
@@ -222,4 +267,15 @@ test('directory gaps require exact-date suspension evidence', async t=>{
   const verified=await syncMarketSectorStructure(store,{client});
   assert.equal(verified.dataStatus,'EOD');
   assert.match(verified.coverageNote,/核对停牌 1 只/);
+});
+
+test('an IPO listed after the selected close does not enter the coverage denominator',async t=>{
+  const {store,client}=marketFixture(t);
+  store.bulkUpsertInstruments([{symbol:'688999.SH',code:'688999',name:'次日上市',exchange:'SH',board:'SH_MAIN',industry:'测试行业',listDate:'2024-01-15'}]);
+  assert.equal(store.listAllInstrumentShortTermMeta().length,symbols.length+1);
+  const snapshot=await syncMarketSectorStructure(store,{client});
+  assert.equal(snapshot.dataStatus,'EOD');
+  const detail=store.opportunity(snapshot.snapshotId)!;
+  assert.equal(detail.directory,symbols.length);
+  assert.deepEqual(detail.missing,[]);
 });

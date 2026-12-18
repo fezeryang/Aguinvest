@@ -123,7 +123,8 @@ export function disclosureWindow(bundle:MarketTerminalBundle,item:AnnouncementIt
   return {from:before.date,to:after.date,change:(after.close/before.close-1)*100};
 }
 
-export async function streamTerminal(params:URLSearchParams,signal:AbortSignal,onStep:(step:TerminalStep)=>void):Promise<MarketTerminalBundle>{
+export async function streamTerminal(params:URLSearchParams,signal:AbortSignal,onStep:(step:TerminalStep)=>void,
+  preview?:(data:Pick<MarketTerminalBundle,'bars'|'symbol'|'timeframe'|'adjustment'>)=>void):Promise<MarketTerminalBundle>{
   const response=await fetch('/api/terminal/sync?'+params+'&trace=1',{signal});
   if(!response.ok)throw Error('行情请求失败 HTTP '+response.status);
   if(response.headers.get('content-type')?.includes('application/json'))return response.json();
@@ -141,6 +142,7 @@ export async function streamTerminal(params:URLSearchParams,signal:AbortSignal,o
         const event=JSON.parse(line);
         if(event.error)throw Error(event.error);
         if(event.step)onStep(event.step);
+        if(event.preview)preview?.(event.preview);
         if(event.bundle)return event.bundle;
       }
     }

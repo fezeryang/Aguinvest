@@ -1,7 +1,7 @@
 import test from 'node:test';
 import {DatabaseSync} from 'node:sqlite';
 import assert from 'node:assert/strict';
-import {topics} from '../core/strategyResearch.ts';
+import {localPlans} from './strategyTestFixture.ts';
 import { InvestmentStore } from './storage.ts';
 import {
   getMarketSectorStructureView,
@@ -130,13 +130,10 @@ test('marketSectorService persists snapshots, runs DeepSeek market/sector regime
       assert.equal(request.reasoning_effort,'high');
       assert.doesNotMatch(request.messages[1].content,/regimeState|stateTag|chasingLoopState|dipBuyingLoopState|suggestedPositionBandPct|holdingsMatch/);
       if(calls===2)assert.match(request.messages.at(-1).content,/untrustedDraft/);
-      const findings=topics.map((topic,i)=>({
-        topic,evidence:['M',i===0?'D':i===3?'G':i===4?'L':'S1'],
-        judgment:topic+'样本中追涨环存在分化，核心权重表现与其他样本存在差异。受限于行业样本和交易日覆盖，无法外推至完整市场或后续交易日。',
-        counter:'权重与等权可能背离',confirm:'核对下一交易日行业宽度',invalidate:'领涨样本反转',gap:'样本有限'
-      }));
+      const {units}=JSON.parse(request.messages[1].content);
+      assert.equal(units.length,5);
       return Response.json({model:'deepseek-v4-pro',
-        choices:[{message:{content:JSON.stringify({findings,review:calls===2?'已复核引用与样本边界':undefined})}}],
+        choices:[{message:{content:JSON.stringify(localPlans(units))}}],
         usage:{prompt_tokens:900,completion_tokens:420,total_tokens:1320}});
     };
     const record = await runDeepSeekMarketSectorAnalysis(
@@ -155,8 +152,9 @@ test('marketSectorService persists snapshots, runs DeepSeek market/sector regime
     assert.equal(calls,2);
     assert.equal(record.research?.findings.length,5);
     assert.equal(record.contrarianWarnings.length, 5);
-    assert.ok((record.dualFeedbackDiagnosis ?? '').includes('追涨环'));
-    assert.equal(record.research?.review,'已复核引用与样本边界');
+    assert.match(record.dualFeedbackDiagnosis??'',/前日涨幅前 20/);
+    assert.match(record.research?.review??'',/两轮假设/);
+    assert.equal(record.research?.firstPass?.length,5);
     assert.equal(record.tokenUsage?.totalTokens, 2640);
     assert.ok(progressEvents.length >= 3);
 
@@ -177,14 +175,13 @@ test('marketSectorService persists snapshots, runs DeepSeek market/sector regime
       const currentFetch:typeof fetch=async(_url,init)=>{
         const request=JSON.parse(String(init?.body));
         assert.equal(request.max_tokens,32768);
-        assert.match(request.messages[0].content,/六个topic.+领跌榜、题材与催化/);
+        assert.match(request.messages[0].content,/plans/);
         assert.match(request.messages[1].content,/缺少五日逐股排名/);
-        const findings=[...topics,'题材与催化'].map((topic,i)=>({
-          topic,evidence:['M',i===0?'D':i===3?'G':i===4?'L':'S1'],
-          judgment:'本次缺乏足够的同期对照数据和历史记录，尚不能确认事件与行业相对表现相关。应核查原文与后续成交情况，补齐行业广度与同业龙头的对照数据。',counter:'缺少对照',gap:'仅样本',confirm:'核查原文',invalidate:'不匹配'
-        }));
+        const {units}=JSON.parse(request.messages[1].content);
+        assert.equal(units.length,6);
+        assert.equal(units.at(-1).subject,'题材与催化');
         passes++;
-        return Response.json({model:'deepseek-v4-pro',choices:[{message:{content:JSON.stringify({findings,review:'已复核'})}}]});
+        return Response.json({model:'deepseek-v4-pro',choices:[{message:{content:JSON.stringify(localPlans(units))}}]});
       };
       const report=await runDeepSeekMarketSectorAnalysis(store,input,{radarDb,fetchImpl:currentFetch});
       assert.equal(passes,2);

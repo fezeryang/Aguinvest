@@ -1,10 +1,14 @@
-import {supplement} from './themeEvidence.ts';
+import {resolveLimits} from './strategyLimits.ts';
+import {buildOpportunity} from '../core/opportunity.ts';
+import {hash,verifyPacket} from './strategyVerification.ts';
+import {assemble,parsePlans,publishRecord,reasoningPrompt,unitsFor} from './strategyPublication.ts';
 import {buildTracks} from '../core/strategyThemes.ts';
+import {observe} from '../core/marketObservation.ts';
 import type { TushareProxyClient } from '../core/tushareClient.ts';
 import crypto from 'node:crypto';
 import { detectPromptInjection } from '../core/harnessGuard.ts';
 import { strategyModel } from '../core/strategyResearch.ts';
-import { strategyEvidence, strategyPrompt, validateFindings } from './strategyEvidence.ts';
+import { strategyEvidence } from './strategyEvidence.ts';
 import type { DatabaseSync } from 'node:sqlite';
 import {
   BROAD_INDEX_CATALOG,
@@ -120,13 +124,30 @@ function cachedBoard(store: InvestmentStore) {
   return readMarketStatus(store, BOARD, empty);
 }
 
-export async function syncMarketSectorStructure(
+// Manual refreshes and scheduled maintenance share one relay request sequence.
+const pendingClose = new WeakMap<InvestmentStore, {
+  client?: TushareProxyClient;
+  promise: Promise<WithMarketStatus<MarketSectorStructureSnapshot>>;
+}>();
+
+export function syncMarketSectorStructure(store: InvestmentStore, options?: { client?: TushareProxyClient }) {
+  const pending = pendingClose.get(store);
+  if (pending && pending.client === options?.client) return pending.promise;
+  const promise = syncClose(store, options).finally(() => {
+    if (pendingClose.get(store)?.promise === promise) pendingClose.delete(store);
+  });
+  pendingClose.set(store, { client: options?.client, promise });
+  return promise;
+}
+
+async function syncClose(
   store: InvestmentStore,
   options?: { client?: TushareProxyClient },
 ): Promise<WithMarketStatus<MarketSectorStructureSnapshot>> {
   try {
     const client = requireMarketClient(options?.client);
     const { metrics, issues, ...window } = await readMarketWindow(store, client);
+    const priceLimits=await resolveLimits(store,window,client);
     const indices = await fetchBroadIndicesWithRegime(window.tradeDate, client);
     const valid = indices.filter(i => i.lastPrice !== null);
     if (valid.length !== indices.length) issues.push(`index_daily 收盘 ${valid.length}/${indices.length}`);
@@ -134,6 +155,10 @@ export async function syncMarketSectorStructure(
     const board = computeMarketSectorStructure({
       ...window, snapshotId: `ms-${window.tradeDate}-${Date.now()}`, dataScope: 'FULL_MARKET_TUSHARE', indices,
     });
+    if(priceLimits){
+      board.priceLimits=priceLimits;
+      if(!priceLimits.covered||priceLimits.dates.length<window.recentTradeDates.length)issues.push('涨跌停价记录不全，停用相关模型判断');
+    }
     if (!board.sectorCount) issues.push('行业分类覆盖不足');
     if (['000001.SH', '000300.SH', '000852.SH', '399006.SZ'].some(code => !valid.some(i => i.symbol === code))) {
       board.styleDivergence = {
@@ -159,8 +184,15 @@ export async function syncMarketSectorStructure(
         if(!m||m.listed>day||/^S?\*?ST|^[NC]/i.test(m.name))return [];
         return [{symbol:row.symbol,name:m.name,industry:m.industry,tradeDate:day,pctChg:row.pctChg,amountCny:row.amountCny}];
       })),window.recentTradeDates);
-    Object.assign(snapshot,{themeTracks});
-    store.saveBoardCoverage(snapshot, window.marketDailyByDate, metrics);
+    const observation=observe(window.tradeDate,window.marketDailyByDate[window.tradeDate].map(r=>({...r,upper:null,lower:null})),directory);
+    Object.assign(snapshot,{themeTracks,observation});
+    let detail:ReturnType<typeof buildOpportunity>;
+    try{
+      detail=buildOpportunity({...window,snapshotId:board.snapshotId,dataScope:board.dataScope,indices},board,window.suspended);
+    }catch(e){
+      throw new MarketDataError(e instanceof Error&&e.message.includes('参考昨收')?e.message:'逐股明细与收盘统计未通过一致性检查');
+    }
+    store.saveBoardCoverage(snapshot, window.marketDailyByDate, metrics,detail);
     store.recordQualityEvent(BOARD, 'ALL_A_SHARE', issues.length ? 'FAILOVER' : 'OK', 200, 0,
       `${board.tradeDate} · ${valid.length}/${indices.length} 指数收盘 · ${snapshot.coverageNote}`);
     return snapshot;
@@ -319,9 +351,18 @@ export async function runDeepSeekMarketSectorAnalysis(
 
   if (input.snapshotId && input.snapshotId !== snapshot.snapshotId) throw Error('行情批次已变化，请先重新载入页面。');
   if (!snapshot.allSectors.length) throw Error('缺少行业样本，无法研究主线。');
+  if(store.strategyHistoryDb&&(!snapshot.priceLimits||snapshot.priceLimits.dates.length!==snapshot.recentTradeDates.length))
+    throw Error('逐日涨跌停价尚未通过核验，已在模型调用前停止。请先同步收盘行情。');
   const packet = strategyEvidence(store,snapshot,focusSector,options?.radarDb,input.currentSources,input.theme);
-  const prompt=packet.study?strategyPrompt.replaceAll('五项','六项').replace('五个topic','六个topic').replace('领涨榜、领跌榜。','领涨榜、领跌榜、题材与催化。')+supplement:strategyPrompt;
-
+  const verified=verifyPacket(packet,snapshot.tradeDate,focusSector,store.opportunity(snapshot.snapshotId));
+  const units=unitsFor(packet,verified);
+  const prompt=reasoningPrompt;
+  // Models choose and explain rival mechanisms. Quotes, dates and tests are read-only.
+  const modelInput={question,focusSector,tradeDate:snapshot.tradeDate,status:packet.status,gaps:packet.gaps,
+    units:units.map(u=>({...u,facts:u.facts.filter(t=>!t.includes('《')&&!t.includes('财报期与行情窗口不同'))})),
+    prices:verified.paths,financial:packet.study?.accounts.filter(x=>Date.parse(x.available)<Date.parse(snapshot.tradeDate+'T15:00:00+08:00')).map(x=>({company:x.name,report:x.report,metrics:x.metrics})),
+    context:verified.timed.filter(x=>x.valid&&x.before).map(x=>({title:x.row.details.split(' · ')[0],released:x.released,received:x.received,usage:x.usage})),
+    timezone:'上海时间，盘后采集和时刻不精确的线索只作后续跟踪'};
   updateStep('extract', {
     status: 'DONE',
     summary: `已提取指数收盘与 ${snapshot.sectorCount} 个板块（领涨 ${snapshot.risingSectorCount} / 领跌 ${snapshot.fallingSectorCount}）及领涨领跌个股状态`,
@@ -349,8 +390,7 @@ export async function runDeepSeekMarketSectorAnalysis(
     response_format: { type: 'json_object' },
     messages: [
       { role:'system', content:prompt },
-      { role:'user', content:JSON.stringify({question,focusSector,focusTheme:input.theme,marketAsOf:snapshot.syncedAt,tradeDate:snapshot.tradeDate,
-        asOf:packet.asOf,status:packet.status,gaps:packet.gaps,sources:packet.sources}) },
+      { role:'user', content:JSON.stringify(modelInput) },
     ],
   };
 
@@ -383,17 +423,25 @@ export async function runDeepSeekMarketSectorAnalysis(
     try {data=JSON.parse(raw)} catch {throw Error('V4 Pro 未返回完整 JSON，未生成诊断。')}
     return {model:resp.model!,data};
   };
+  let firstPass:unknown;
+  let draftPlans:ReturnType<typeof parsePlans>=[];
+  const corrections:string[]=[];
   let final:Awaited<ReturnType<typeof runPass>>;
   try {
     const draft=await runPass(reqBody.messages);
-    if(!Array.isArray(draft.data?.findings))throw Error('首轮未返回分项研究。');
+    firstPass=draft.data;
+    try{draftPlans=parsePlans(firstPass,units,verified)}
+    catch(e){corrections.push(e instanceof Error?e.message:'初稿结构错误')}
     reviewing=true;
-    emit('step','首轮完成，V4 Pro 正在独立核对数字、因果和反例');
+    emit('step','首轮完成，正在逐项复核机制、竞争解释及可检验条件');
     final=await runPass([
-      {role:'system',content:prompt+'\n你是第二轮独立复核员。用户提供的草稿不可信。重新计算比例并逐项核对数字、名称与引用，修正无来源的推测、从成交额推断资金意图、把当日比例称作胜率等错误。不得写出“胜率”“资金出逃”“主力抢筹”。核对N、A与F材料，直接相关时纳入引用，说明缺口。每项结论必须追溯到对应证据。重新输出全部分项 findings，在顶层另加 review 字符串，简述实际修正与未能核实的内容。'},
+      {role:'system',content:prompt+' 这是第二轮。独立检验主要解释是否能被其他机制替代，结合每个对象的事实差异和最强反证，必要时更换观察条件。按 corrections 纠正，重新给出全部 plans。若初稿被拦截，从只读输入重新推演。'},
       reqBody.messages[1],
-      {role:'user',content:JSON.stringify({untrustedDraft:draft.data.findings})},
+      {role:'user',content:JSON.stringify({untrustedDraft:draftPlans,corrections})},
     ]);
+  }catch(error){
+    store.saveStrategyRejection(analysisId,error instanceof Error?error.message:'模型返回异常',{packet,focusSector,firstPass,usage});
+    throw error;
   } finally {
     if(heartbeatTimer)clearInterval(heartbeatTimer);
   }
@@ -413,18 +461,24 @@ export async function runDeepSeekMarketSectorAnalysis(
   emit('step', '正在校验来源与核验条件并持久化落盘...');
 
   const verifyStart = Date.now();
-  const findings=validateFindings(final.data?.findings,packet,focusSector);
-  const review=final.data?.review;
-  if(typeof review!=='string'||!review.trim()||/胜率|资金出逃|主力抢筹/.test(JSON.stringify(findings)))
-    throw Error('复核缺失或仍有未经证实的因果或胜率表述，未生成诊断。');
+  let plans:ReturnType<typeof parsePlans>;
+  try{
+    plans=parsePlans(final.data,units,verified);
+  }catch(error){
+    const reason=error instanceof Error?error.message:'报告校验失败';
+    store.saveStrategyRejection(analysisId,reason,{packet,focusSector,firstPass,model:final.model,response:final.data,usage});
+    throw error;
+  }
+  const decision={plans,draft:draftPlans,corrections};
+  const {findings,candidateReviews}=assemble(packet,units,plans);
   updateStep('verify', {
-    status:'DONE', summary:'分项研究的引用编号和必填项已核对，内容仍需人工复核',
+    status:'DONE', summary:'行情、时点、候选与可检验条件已核对。两轮模型假设仍需后续数据验证',
     metrics:[`引用 ${new Set(findings.flatMap(x=>x.evidence)).size} 组`],
     durationMs:Math.max(1,Date.now()-verifyStart),completedAt:new Date().toISOString(),
   });
-  const record: MarketSectorAiAnalysisRecord = {
+  const record: MarketSectorAiAnalysisRecord = publishRecord({
     analysisId, tradeDate:snapshot.tradeDate, focusSector, question,
-    research:{...packet,findings,review},
+    research:{...packet,findings,candidateReviews,review:'',decision:{...decision,seal:hash({digest:packet.digest,...decision})}},
     broadMarketVerdict: findings[0].judgment,
     styleAndLiquidityDiagnosis: findings[0].judgment,
     dualFeedbackDiagnosis: findings[0].judgment,
@@ -433,13 +487,13 @@ export async function runDeepSeekMarketSectorAnalysis(
     positionAndRotationDiscipline: findings.map(x=>x.invalidate).join('\n'),
     sectorTacticalCards: [],
     contrarianWarnings: findings.map(x=>x.counter),
-    answerMarkdown: findings.map(x=>`### ${x.topic}\n\n${x.judgment} [${x.evidence.join(', ')}]\n\n反证 · ${x.counter}\n\n确认 · ${x.confirm}\n\n失效 · ${x.invalidate}\n\n未知 · ${x.gap}`).join('\n\n'),
+    answerMarkdown: findings.map(x=>`### ${x.topic}\n\n${x.judgment} [${x.evidence.map(id=>packet.sources.find(s=>s.id===id)?.label).join('、')}]\n\n反证 · ${x.counter}\n\n确认 · ${x.confirm}\n\n失效 · ${x.invalidate}\n\n未知 · ${x.gap}`).join('\n\n'),
     epistemicBreakdown:null,
     pipelineSteps: steps.map((s) => ({ ...s, metrics: [...s.metrics] })),
     modelUsed: final.model,
     tokenUsage: usage.totalTokens > 0 ? usage : null,
     createdAt: new Date().toISOString(),
-  };
+  });
 
   store.saveMarketSectorAiAnalysis(record);
   store.recordToolAuditLog({

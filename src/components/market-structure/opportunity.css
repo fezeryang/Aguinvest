@@ -1,0 +1,110 @@
+.st .op-pane,.op-flow,.op-inspector{display:flex;flex-direction:column;gap:12px}
+.st .op-pane{padding:15px 17px;background:var(--panel);border:1px solid var(--line);border-radius:7px}
+.op-pane header,.op-quote,.op-segments,.op-chips,.op-targets,.op-archive{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+.op-pane h3,.op-inspector strong,.pb-grid h3,.pb-desk h3{font-size:16px;font-weight:620;letter-spacing:.02em}
+.st .op-right{margin-left:auto}
+.st .op-segments{gap:3px;width:fit-content;background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:2px}
+.st .op-segments button{background:none;padding:4px 8px;font-size:12px;color:var(--muted);border-color:transparent}
+.st>.op-segments button{font-size:14px;padding:6px 18px}
+.st .op-segments button[aria-pressed=true]{background:var(--accent-bg);color:var(--accent);border-color:transparent;font-weight:600}
+.op-split,.op-directory{display:grid;grid-template-columns:minmax(0,1.08fr) minmax(0,1fr);gap:14px;align-items:start}
+.op-directory{grid-template-columns:minmax(280px,.72fr) minmax(0,2fr)}
+.op-pane .st-scroll,.op-archive,.op-targets{scrollbar-width:thin;scrollbar-color:var(--line) transparent;overscroll-behavior:contain}
+.op-cards,.op-tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,226px),1fr));gap:8px;max-height:545px;padding-right:4px}
+.st .op-cards button{position:relative;display:grid;gap:6px;align-content:start;justify-content:stretch;text-align:left;padding:10px 11px;overflow:hidden}
+.op-cards button>div{display:flex;align-items:center;justify-content:space-between;gap:5px}
+.op-cards button strong{font-size:14px;margin-right:auto}
+.op-cards button svg{width:85px;height:27px}
+.op-cards button span,.op-days span,.op-stats span{flex:1;display:grid;gap:1px;text-align:center;padding:3px 0;border-radius:3px}
+.op-cards button>i,.op-tiles button>i{position:absolute;bottom:0;left:0;height:2px;background:var(--accent)}
+.st .op-cards button[aria-pressed=true],.st .op-tiles button[aria-pressed=true],.st .op-density button[aria-pressed=true]{box-shadow:inset 0 0 0 1.5px var(--accent)}
+.st .op-chips button{display:grid;flex:1;min-width:88px;gap:1px;padding:6px}
+.op-chips button b:first-of-type{font-size:14px}
+.op-days,.op-stats{display:flex;gap:5px;flex-wrap:wrap}
+.op-days span{padding:6px 0}
+.op-stats{padding:9px 0;border-block:1px solid var(--line)}
+.op-stats span{min-width:73px;color:var(--muted);font-size:12px}
+.op-stats b{color:var(--ink);font-size:14px}
+.op-inspector{gap:9px}
+.op-candles svg{display:block;width:100%;max-height:220px;fill:var(--muted);font:12px var(--font-mono)}
+.op-candles svg g[role=button]{cursor:crosshair}
+.op-quote{font-size:12px;gap:4px 9px;padding:5px 0}
+.op-fact{background:var(--bg);border-left:2px solid var(--accent);padding:9px 12px;line-height:1.8}
+.op-groups{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
+.st .op-groups button{display:grid;grid-template-columns:auto auto;justify-content:space-between;text-align:left;gap:10px;padding:13px}
+.op-groups button strong{font-size:15px}
+.op-groups button>*:nth-child(even){text-align:right}
+.op-groups button>i,.op-catalog i,.op-rank i,.op-returns i{display:block;height:5px;background:var(--line)}
+.op-groups button>i{grid-column:1/-1}
+.op-groups i i,.op-catalog i i,.op-rank i i,.op-returns i i{display:block;height:100%;background:var(--accent)}
+.st .op-returns button,.st .op-catalog button,.st .op-rank button{width:100%;display:grid;grid-template-columns:85px 98px 1fr 68px;gap:6px;text-align:left;border:1px solid transparent;border-bottom-color:var(--line);border-radius:0;padding:7px}
+.op-returns button>i{position:relative;height:9px;background:var(--bg)}
+.op-returns i:before{content:'';position:absolute;top:-5px;bottom:-5px;left:50%;border-left:1px solid var(--muted)}
+.op-returns i i{position:absolute}
+.op-returns button>b:last-child,.op-rank button>b,.op-rank button>small:last-child{text-align:right}
+.st .op-catalog button{grid-template-columns:1fr 55px 74px;gap:3px;text-align:right}
+.op-catalog button>b:first-child{text-align:left}
+.op-catalog{max-height:580px}
+.op-tiles{grid-template-columns:repeat(auto-fill,minmax(87px,1fr));gap:4px;max-height:340px}
+.st .op-tiles button{display:grid;gap:2px;position:relative;padding:6px 2px;border:1px solid transparent}
+.st .op-tiles button:hover,.st .op-density button:hover{outline:1px solid var(--accent);outline-offset:-1px}
+.op-distribution{display:flex;gap:2px}
+.st .op-distribution button{flex:1;display:block;padding:4px 0;border-color:transparent}
+.op-distribution i{height:60px;display:flex;align-items:end;justify-content:center}
+.op-distribution i i{width:76%}
+.op-distribution small{font-size:11px}
+.op-density{display:grid;grid-template-columns:56px repeat(8,minmax(0,1fr));gap:4px;text-align:center;align-items:center}
+.st .op-density button{border-color:transparent;font-family:var(--font-mono);height:34px;padding:0}
+.op-density small{font-size:11px}
+.st .op-rank button{grid-template-columns:28px 142px 1fr 66px 70px}
+.op-rank button span small{display:block}
+.op-rank i{height:9px;background:var(--bg)}
+.op-archive{flex:1;flex-wrap:nowrap;overflow:auto;padding-bottom:4px}
+.st .op-archive button{display:grid;flex:none;gap:2px;text-align:left}
+.op-targets{flex-basis:100%;max-height:132px;overflow:auto}
+.st .op-targets button{font-size:12px}
+.st button:focus-visible,.st svg [role=button]:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+@container strategy (max-width:1200px){
+ .st .op-pane{padding:12px}
+ .op-directory{grid-template-columns:248px 1fr}
+ .op-directory .op-split{grid-template-columns:1fr}
+ .op-directory .op-tiles{max-height:215px}
+ .op-stats span{flex-basis:29%}
+ .op-cards{grid-template-columns:repeat(auto-fit,minmax(194px,1fr));font-size:12px}
+ .st .op-cards button{padding-inline:6px}
+ .st .op-rank button{grid-template-columns:24px 110px 1fr 60px 54px}
+ .op-density{gap:2px;grid-template-columns:43px repeat(8,1fr)}
+ .st .op-groups button{font-size:12px;padding:8px}
+}
+@container strategy (max-width:920px){
+ .op-split,.op-directory{grid-template-columns:1fr}
+ .op-cards,.op-catalog{max-height:320px}
+ .st .op-groups button{grid-template-columns:1fr;gap:2px}
+ .op-groups button>*:nth-child(even){text-align:left}
+}
+
+.op-heading{display:flex;justify-content:space-between;align-items:center;padding:11px 14px;gap:12px;font-size:14px}
+.op-events{max-height:218px}
+.st .op-events button{width:100%;display:grid;text-align:left;justify-content:stretch;border:none;border-bottom:1px solid var(--line);padding:8px 10px;gap:3px}
+.st .op-events button[aria-pressed=true]{box-shadow:inset 3px 0 var(--accent)}
+.st .op-ref{display:inline;border:0;color:var(--accent);padding:0 3px}
+
+.op-inspector .op-stats{display:grid;grid-template-columns:repeat(3,1fr)}
+.op-inspector .op-stats span{min-width:0}
+.st .op-directory .op-tiles button{color:var(--ink)}
+.st .op-tiles button b:nth-child(2),.st .op-days b,.st .op-cards button span b{color:var(--ink)!important}
+
+.op-curve{width:100%;max-height:146px;fill:var(--muted);font:11px var(--font-mono)}
+.op-repairs{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:8px}
+.st .op-repairs button.pb-row{display:grid;grid-template-columns:1fr 1.3fr;gap:5px;text-align:left;padding:10px;font:13px var(--font-sans)}
+.op-repairs .pb-row>*:nth-child(2),.op-repairs .pb-row>*:nth-child(4),.op-repairs .pb-row>*:last-child{text-align:right}
+.op-repairs i{height:5px;display:block;background:var(--line);grid-column:1/-1}
+.pb-desk .op-split{scroll-margin-top:25px}
+
+.op-path{margin-block:12px;border-block:1px solid var(--line);padding-block:8px}
+.op-points{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));margin-block:8px}
+.st .op-points button{display:grid;justify-content:stretch;background:var(--bg);border-color:transparent;padding:4px 0;gap:2px;font:12px var(--font-mono)}
+.op-points button span{height:88px;display:block;position:relative;background:linear-gradient(transparent 49%,var(--line) 49%,var(--line) 51%,transparent 51%)}
+.op-points span i{width:24%;left:24%;position:absolute}
+.op-points span i+i{left:52%;opacity:.7}
+.op-points span i:only-child{width:44%;left:28%}

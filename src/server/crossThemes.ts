@@ -1,3 +1,4 @@
+import {publishCross} from './crossPublication.ts';
 import type {DatabaseSync} from 'node:sqlite';
 import type {Express} from 'express';
 import type {InvestmentStore} from './storage.ts';
@@ -19,7 +20,13 @@ export function registerCrossThemes(app:Express,store:InvestmentStore,db:Databas
     const prior=report?null:parse(db.prepare('SELECT body FROM cross_reports ORDER BY at DESC LIMIT 1').get());
     const previous=prior?parse(db.prepare('SELECT body FROM cross_scans WHERE id=?').get(prior.scanId)):null;
     const off=scan?.off??parse(db.prepare("SELECT body FROM cross_data WHERE k='public-feeders-v1'").get());
-    res.json({scan,phase,error,report:report??prior,prior:previous,off});
+    const raw=report??prior;
+    try{
+      const checked=raw?publishCross(raw,report?scan:previous):null;
+      res.json({scan,phase,error,report:checked,prior:previous,off});
+    }catch{
+      res.json({scan,phase,error:error||'归档概念报告未通过同批行情校验，已停止展示。',report:null,off});
+    }
   });
   app.post(url,(req,res)=>{
     if(!req.is('application/json')||req.get('sec-fetch-site')==='cross-site')return res.sendStatus(403);

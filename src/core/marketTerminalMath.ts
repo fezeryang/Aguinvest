@@ -80,27 +80,7 @@ export function computeNormalizedComparison(
 
   const orderedDates = [...commonDates].sort((a, b) => a.localeCompare(b));
   if (orderedDates.length < 2) {
-    // Fallback: normalize each symbol independently from its own earliest available bar
-    return valid.map((e) => {
-      const baseDate = e.sorted[0].date;
-      const baseClose = e.sorted[0].close;
-      const points = e.sorted.map((b) => ({
-        time: b.date,
-        close: Number(b.close.toFixed(2)),
-        value: Number((((b.close - baseClose) / baseClose) * 100).toFixed(2)),
-      }));
-      return {
-        symbol: e.symbol,
-        name: e.name,
-        adjustment: e.adjustment,
-        baseDate,
-        baseClose: Number(baseClose.toFixed(2)),
-        latestPctChange: points[points.length - 1]?.value ?? 0,
-        source: e.sorted[e.sorted.length - 1]?.source ?? 'LOCAL_CACHE',
-        origin: e.sorted[e.sorted.length - 1]?.origin ?? 'UNAVAILABLE',
-        points,
-      };
-    });
+    return [];
   }
 
   const baseDate = orderedDates[0];
@@ -111,7 +91,7 @@ export function computeNormalizedComparison(
     const points = orderedDates.map((d) => {
       const bar = byDate.get(d)!;
       return {
-        time: d,
+        time: d,volumeLots:bar.volumeLots,
         close: Number(bar.close.toFixed(2)),
         value: Number((((bar.close - baseClose) / baseClose) * 100).toFixed(2)),
       };

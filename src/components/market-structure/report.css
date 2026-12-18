@@ -94,3 +94,26 @@
  .st .sr-columns button{font-size:12px}
  .sr-hits{max-height:205px}
 }
+
+.st .sr-hits button{grid-template-columns:minmax(0,1fr) 58px}
+.st .st-finding .sr-ref,.sr-report .sr-unit,.st .op-sources button{white-space:normal;overflow-wrap:anywhere;text-align:left}
+.st .st-finding .sr-ref{font-family:inherit}
+.st .op-sources button{font-size:12px;font-weight:400;color:var(--muted)}
+.st .op-sources{max-height:108px;overflow:auto;scrollbar-width:thin}
+.sr-report .sr-graph>.op-flow{grid-column:1/-1}
+.st .sr-copy .sr-candidates{margin:0 0 16px;padding:12px;gap:10px;background:var(--bg)}
+.sr-candidates .op-chips>button{min-width:130px}
+.sr-candidates .op-chips small{line-height:1.45}
+.sr-thesis{display:grid;gap:6px}
+.sr-candidates .sr-thesis p{margin:0}
+.sr-candidates .st-warn{line-height:1.6;font-size:14px}
+.st .sr-archive .op-archive button[aria-pressed=true]{box-shadow:inset 0 -3px var(--accent)}
+.sr-candidates .op-chips{align-items:stretch}
+.sr-chart-readout>button+button{margin-left:10px}
+
+.sr-follow{border-top:1px solid var(--line);padding:10px 0 0;margin-top:10px}
+.sr-follow summary{cursor:pointer;color:var(--accent);font-weight:600}
+.sr-follow>div{display:grid;grid-template-columns:78px 1fr 72px;align-items:center;gap:10px;margin:8px 0;font-variant-numeric:tabular-nums}
+.sr-follow>div>b{text-align:right}
+.sr-follow>div>i{position:relative;height:9px;background:linear-gradient(90deg,transparent 49.8%,var(--muted) 50%,transparent 50.2%)}
+.sr-follow>div>i>i{position:absolute;top:0;bottom:0}

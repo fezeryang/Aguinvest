@@ -1,3 +1,7 @@
+import {crossDecision,crossInputs,publishCross} from './crossPublication.ts';
+import {hash} from './strategyVerification.ts';
+import {localPlans} from './strategyTestFixture.ts';
+import type {CrossReport} from '../core/crossThemes.ts';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {parseSearch,matchText,termsOf,trend,crossSort,type CrossScan,type HeatStock} from '../core/crossThemes.ts';
@@ -61,4 +65,28 @@ test('cross research rejects mismatched company and event evidence and allows no
   assert.equal(check(['C1','C1E2']).focus,null);
   for(const ids of [['C1','H'],['C1','C11E2'],['C1','C1E2','F000001'],['C1','C1E2','bad']])assert.throws(()=>check(ids));
   assert.throws(()=>check(['C1','C1E2'],'000001.SZ'));
+});
+
+test('cross-sector publications derive conditions from the signed five sessions, excluding old contradictions',()=>{
+  const days=['11','14','15','16','17'].map(k=>({date:'2026-12-'+k,up:2,count:3,avg:1,amount:2871,price:'600000.SH',cash:'600000.SH'}));
+  const scan={id:'scan',date:days.at(-1)!.date,at:'2026-12-17T10:00:00Z',funds:{margin:null,shares:null},
+    hot:[{name:'样本公司',symbol:'600000.SH'}],
+    topics:[{id:'C1',name:'概念甲',origin:'原始分类',industries:2,members:['600000.SH','600001.SH','600002.SH'],days,events:[]}]} as unknown as CrossScan;
+  const sources=[{id:'M',text:JSON.stringify({收盘:scan.date,采集截止:scan.at,资金截面:scan.funds})},
+    {id:'C1',text:JSON.stringify({概念:'概念甲',来源:'原始分类',行业数:2,轨迹:days.map(d=>d.date+'|2/3|1|2871|样本公司 600000.SH|样本公司 600000.SH'),可选龙头:['样本公司 600000.SH|制造']})}];
+  const record={scanId:scan.id,hash:hash(sources),sources,focus:null,findings:[{id:'C1',symbol:null,test:'板块成交回落至3000亿以下'}]} as CrossReport;
+  const ui=publishCross(record,scan);
+  assert.match(ui.findings[0].test,/低于本日 2871 亿元/);
+  assert.doesNotMatch(JSON.stringify(ui),/3000亿/);
+  assert.match(ui.funds,/不可用/);
+  const units=crossInputs(scan,sources),value={picks:[{id:'C1',symbol:'600000.SH'}],focus:null,...localPlans(units)};
+  const decision={value,seal:hash({input:record.hash,choice:value})};
+  assert.match(publishCross({...record,decision},scan).findings[0].evolution,/模型假设/);
+  value.picks[0].symbol='600001.SH';
+  assert.throws(()=>crossDecision(value,scan,sources,units,null),/可选范围/);
+  value.picks[0].symbol='600000.SH';
+  value.plans[0].mechanism='若概念甲昨日三连板，则资金大幅回流。';
+  assert.throws(()=>crossDecision(value,scan,sources,units,null),/假设/);
+  days[0].amount=999;
+  assert.throws(()=>publishCross(record,scan),/轨迹/);
 });

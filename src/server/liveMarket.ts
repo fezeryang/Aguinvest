@@ -101,10 +101,10 @@ export function summarizeLive(quotes:Quote[],industry:Map<string,string>){
     totalTurnoverCny,universeCount:n,advanceRatioPct:n?100*advancingCount/n:null,limitUpCount:null,limitDownCount:null,turnoverDeltaPct:null},
     returnDistribution:marketReturnBuckets.map(({id,tone,label},i)=>({id,tone,label,count:counts[i]})),allSectors};
 }
-type Packet={closing?:MarketSnapshot;session:ReturnType<typeof liveSession>;quotes:Quote[];board?:ReturnType<typeof summarizeLive>;error?:string;indexError?:string};
+type Packet={closing?:MarketSnapshot;session:ReturnType<typeof liveSession>;quotes:Quote[];board?:ReturnType<typeof summarizeLive>;observation?:import('../core/marketObservation.ts').Point;error?:string;indexError?:string};
 export type LivePacket=Packet;
 type Provider=Pick<ReturnType<typeof getTushareClient>,'callApi'|'isConfigured'>;
-export type Batch=Packet & {stocks?:Quote[];industries?:Map<string,string>;traces?:Record<Source,SourceTrace>};
+export type Batch=Packet & {stocks?:Quote[];industries?:Map<string,string>;directory?:import('../core/marketObservation.ts').Directory;traces?:Record<Source,SourceTrace>};
 export function liveLoader(store:Calendar&Pick<InvestmentStore,'radarDirectory'>,provider:()=>Provider=getTushareClient,clock=()=>new Date()){
   const running=new Map<string,Promise<Batch>>();
   const cache=new Map<string,{until:number;packet:Batch}>();
@@ -145,12 +145,14 @@ export function liveLoader(store:Calendar&Pick<InvestmentStore,'radarDirectory'>
         const {quotes,error}=await read('rt_k',symbols.join(','),new Set(symbols));
         return {session,quotes,error};
       }
-      const industries=new Map(store.radarDirectory().filter(v=>v.listed<=session.day).map(v=>[v.symbol,v.industry]));
+      const listings=store.radarDirectory().filter(v=>v.listed<=session.day);
+      const directory=new Map(listings.map(v=>[v.symbol,v]));
+      const industries=new Map(listings.map(v=>[v.symbol,v.industry]));
       const ids=BROAD_INDEX_CATALOG.map(i=>i.symbol);
       const [stocks,index]=await Promise.all([read('rt_k','3*.SZ,6*.SH,0*.SZ,9*.BJ',new Set(industries.keys())),read('rt_idx_k',ids.join(','),new Set(ids))]);
       index.quotes.sort((a,b)=>ids.indexOf(a.symbol)-ids.indexOf(b.symbol));
       return {session,quotes:index.quotes,indexError:index.error,error:stocks.error,
-        stocks:stocks.quotes,industries,traces:{rt_k:stocks.trace,rt_idx_k:index.trace}};
+        stocks:stocks.quotes,industries,directory,traces:{rt_k:stocks.trace,rt_idx_k:index.trace}};
     })().then(packet=>{
       if(cache.size>=64)cache.delete(cache.keys().next().value!);
       if(!board&&packet.quotes.length)cache.set(key,{packet,until:+clock()+7000});

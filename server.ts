@@ -2,6 +2,7 @@ import {compareStatement, recordStatement} from './src/server/portfolioReconcili
 import { validTradingDate, usableMark } from './src/core/quoteTime.ts';
 import 'dotenv/config';
 import { localScope } from './src/server/researchEvidence.ts';
+import {registerObservations} from './src/server/marketObservations.ts';
 import {withFollowup,readForecastArchive} from './src/server/stockFollowup.ts';
 import { registerForecastLedger } from './src/server/forecastLedger.ts';
 import { registerPredictionEvaluation } from './src/server/predictionEvaluationService.ts';
@@ -19,6 +20,8 @@ import {
 import { getAShareSessionState, getShanghaiParts } from './src/core/calendar.ts';
 import { computePortfolioState, estimateAShareFees } from './src/core/ledger.ts';
 import {registerLiveMarket} from './src/server/marketFeed.ts';
+import {registerBenchmarks} from './src/server/terminalBenchmarks.ts';
+import {registerTerminalResearch} from './src/server/terminalResearch.ts';
 import {registerTerminalDepth} from './src/server/terminalDepth.ts';
 import {registerStrategyHistory} from './src/server/strategyHistory.ts';
 import { registerMinuteMarket } from './src/server/minuteMarket.ts';
@@ -32,6 +35,7 @@ import {
   fetchMarketPanorama,
   searchAShareStocks,
   syncSnapshotWithFailover,
+  syncKlineBars,
   syncTerminalBundle,
 } from './src/server/marketService.ts';
 import {
@@ -151,18 +155,26 @@ async function runRealMarketProbe(rawSymbol: string): Promise<MarketProbeBundle>
 
 async function startServer() {
   const app = express();
+  app.use('/api/terminal/archives',express.json({limit:'8mb'}));
   app.use(express.json());
   registerMinuteMarket(app,store);
   registerTerminalDepth(app,store);
-  registerStrategyHistory(app,store,path.join(ROOT_DIR,'data','strategy-lab.sqlite'));
+  const history=registerStrategyHistory(app,store,path.join(ROOT_DIR,'data','strategy-lab.sqlite'));
+  store.strategyHistoryDb=history.db;
   const feed=registerLiveMarket(app,store,path.join(ROOT_DIR,'data','market-feed.sqlite'));
   const {gateway,stockBrief}=registerDiscovery(app,store,path.join(ROOT_DIR,'data','discovery.db'));
   registerForecastLedger(app,store,gateway);
+  registerTerminalResearch(app,store,async(symbol,focusPrompt)=>{
+    if(!getDeepSeekRuntimeConfig().configured)throw Error('未配置研究模型');
+    return startResearchRun(store,{symbol,skillId:'skill-counter-thesis',portfolioId:null,focusPrompt,maxToolTurns:1},{stockBrief});
+  });
+  registerBenchmarks(app,store,history.db);
   registerPredictionEvaluation(app,store,gateway.db);
   registerForwardBook(app,store);
   registerThemes(app,store,gateway.db);
   registerLeaderDesk(app,store,gateway.db);
   registerCrossThemes(app,store,gateway.db);
+  registerObservations(app,store,history.db,gateway.db,feed);
   registerPullbacks(app,store,gateway.db);
 
   app.get('/api/system/status', (_req, res) => {
@@ -312,12 +324,17 @@ async function startServer() {
     }
   });
 
+  app.get('/api/terminal/directory',(_req,res)=>{
+    res.set('Cache-Control','no-store');
+    res.json({rows:store.terminalDirectory(),asOf:new Date().toISOString()});
+  });
+
   app.get('/api/terminal/instruments', (req, res) => {
     const q = typeof req.query.q === 'string' ? req.query.q : '';
     const board = typeof req.query.board === 'string' ? req.query.board : undefined;
     const watchlistOnly = req.query.watchlistOnly === '1' || req.query.watchlistOnly === 'true';
     res.json({
-      instruments: store.listInstruments(q, 120, { board, watchlistOnly }),
+      instruments: store.listInstruments(q, watchlistOnly?300:120, { board, watchlistOnly }),
       totalCount: store.getOverviewMetrics().instrumentsCount,
       session: getStoreSessionState(),
     });
@@ -351,8 +368,8 @@ async function startServer() {
       res.status(400).json({ error: 'timeframe 仅支持 day / week / month' });
       return;
     }
-    if (rawAdj !== 'QFQ' && rawAdj !== 'NONE') {
-      res.status(400).json({ error: 'adjustment 仅支持 QFQ / NONE' });
+    if (rawAdj !== 'HFQ' && rawAdj !== 'QFQ' && rawAdj !== 'NONE') {
+      res.status(400).json({ error: 'adjustment 仅支持 QFQ / HFQ / NONE' });
       return;
     }
     let normalized = rawSymbol;
@@ -366,7 +383,15 @@ async function startServer() {
     const stream=req.query.trace==='1';
     res.set('Cache-Control','no-store');
     const send=(event:unknown)=>{if(!res.destroyed && !res.writableEnded)res.write(JSON.stringify(event)+'\n')};
-    if(stream)res.type('application/x-ndjson');
+    if(stream){
+      res.type('application/x-ndjson');
+      if(rawTf==='day'&&getTushareRuntimeStatus().configured){
+        const size=req.query.limit==='1200'?1200:req.query.limit==='480'?480:120;
+        const cached=store.getDailyBars(normalized,'day',rawAdj).slice(-size);
+        if(cached.length)send({preview:{symbol:normalized,timeframe:rawTf,adjustment:rawAdj,
+          bars:cached.map(b=>({...b,origin:'DELAYED'}))}});
+      }
+    }
     try {
       const bundle = await syncTerminalBundle(store, normalized, rawTf, rawAdj,
         rawTf==='day' && req.query.limit==='1200' ? 1200 : Number(req.query.limit)===480 ? 480 : 120,
@@ -376,6 +401,22 @@ async function startServer() {
       const failure={origin:'UNAVAILABLE',error:'终端同步失败，请检查服务与证券代码'};
       if(stream){send(failure);res.end()}else res.status(502).json(failure);
     }
+  });
+
+  app.get('/api/terminal/history',async(req,res)=>{
+    res.set('Cache-Control','no-store');
+    const {symbol,timeframe,adjustment}=req.query;
+    if(typeof symbol!=='string'||!/^\d{6}\.(SH|SZ|BJ)$/.test(symbol)||
+      (timeframe!=='day'&&timeframe!=='week'&&timeframe!=='month')||
+      (adjustment!=='QFQ'&&adjustment!=='NONE'&&adjustment!=='HFQ')){
+      res.status(400).json({error:'请核对证券、周期及复权方式'});return;
+    }
+    try{
+      const limit=timeframe==='day'&&req.query.limit==='1200'?1200:req.query.limit==='480'?480:120;
+      const bars=await syncKlineBars(store,symbol,timeframe,adjustment,limit);
+      if(!bars.length)throw Error();
+      res.json({symbol,timeframe,adjustment,bars,syncedAt:new Date().toISOString()});
+    }catch{res.status(502).json({origin:'UNAVAILABLE',error:'无法核实历史行情或复权因子'})}
   });
 
   app.get('/api/terminal/quality', (_req, res) => {
@@ -404,8 +445,8 @@ async function startServer() {
       res.status(400).json({ error: 'timeframe 仅支持 day / week / month' });
       return;
     }
-    if (rawAdj !== 'QFQ' && rawAdj !== 'NONE') {
-      res.status(400).json({ error: 'adjustment 仅支持 QFQ / NONE' });
+    if (rawAdj !== 'HFQ' && rawAdj !== 'QFQ' && rawAdj !== 'NONE') {
+      res.status(400).json({ error: 'adjustment 仅支持 QFQ / HFQ / NONE' });
       return;
     }
     const list = rawSymbols
@@ -454,7 +495,7 @@ async function startServer() {
       const symbol = normalizeAShareSymbolInput(body.symbol || '600519.SH');
       const timeframe: Timeframe =
         body.timeframe === 'week' || body.timeframe === 'month' ? body.timeframe : 'day';
-      const adjustment: AdjustmentType = body.adjustment === 'NONE' ? 'NONE' : 'QFQ';
+      const adjustment: AdjustmentType = body.adjustment === 'HFQ' ? 'HFQ' : body.adjustment === 'NONE' ? 'NONE' : 'QFQ';
       const saved = store.saveTerminalWorkspace({
         id: body.id,
         name: body.name,
@@ -1217,6 +1258,19 @@ async function startServer() {
   // ==========================================================================
   // Broad Market + All-Sector + Leading Gainers/Losers Regime & DeepSeek AI APIs
   // ==========================================================================
+
+  app.get('/api/market-structure/original/:id',(req,res)=>{
+    const id=req.params.id;
+    const raw=/^msa-[a-f0-9]{8}$/.test(id)?store.strategyOriginal(id):undefined;
+    if(!raw){res.status(404).json({error:'原始档案不可用'});return}
+    res.set('Cache-Control','no-store').attachment(id+'-unverified.json').type('json').send(raw);
+  });
+  app.get('/api/market-structure/opportunity',(req,res)=>{
+    const key=String(req.query.snapshotId??'');
+    const bytes=store.opportunityBody(key);
+    if(!bytes){res.status(409).json({error:'此批次没有逐股明细，请同步收盘行情。'});return}
+    res.set({'Cache-Control':'no-store','Content-Encoding':'gzip','Content-Type':'application/json'}).send(Buffer.from(bytes));
+  });
 
   app.get('/api/market-structure/snapshot', async (_req, res) => {
     try {

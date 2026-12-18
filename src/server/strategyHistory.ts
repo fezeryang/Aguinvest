@@ -1,3 +1,4 @@
+import {setImmediate as yieldThread} from 'node:timers/promises';
 import type {Express} from 'express';
 import {DatabaseSync} from 'node:sqlite';
 import {createHash} from 'node:crypto';
@@ -27,9 +28,7 @@ export function strategySessions(store:Pick<InvestmentStore,'getTradingCalendarD
   }
   return dates.reverse();
 }
-export function mergeDay(date:string,daily:TushareTableResponse,prices:TushareTableResponse,minimum=4000){
-  const rows=parseTushareDailyTableByDate(daily,date);
-  if(daily.data?.has_more||rows.length!==daily.data?.items.length||rows.length<minimum)throw Error('日线缺失、截断或不完整');
+export function readBands(date:string,prices:TushareTableResponse){
   if(prices.code!==0||!prices.data||prices.data.has_more)throw Error('涨跌停价缺失或截断');
   const limits=new Map<string,{upper:number;lower:number}>();
   const seen=new Set<string>();
@@ -41,6 +40,12 @@ export function mergeDay(date:string,daily:TushareTableResponse,prices:TushareTa
     const upper=Number(r.up_limit),lower=Number(r.down_limit);
     if(Number.isFinite(upper)&&upper>lower&&lower>0)limits.set(symbol,{upper,lower});
   }
+  return limits;
+}
+export function mergeDay(date:string,daily:TushareTableResponse,prices:TushareTableResponse,minimum=4000){
+  const rows=parseTushareDailyTableByDate(daily,date);
+  if(daily.data?.has_more||rows.length!==daily.data?.items.length||rows.length<minimum)throw Error('日线缺失、截断或不完整');
+  const limits=readBands(date,prices);
   const merged:LabPrice[]=rows.map(({symbol,open,high,low,close,preClose,volumeLots,amountCny})=>({
     symbol,open,high,low,close,preClose,volumeLots,amountCny,...(limits.get(symbol)??{upper:null,lower:null}),
   }));
@@ -120,6 +125,32 @@ export function registerStrategyHistory(app:Express,store:InvestmentStore,path:s
     }catch{failures.push(stage+' 请求失败，核对授权或连接');phase='同步失败'}
     finally{busy=false;stopping=false}
   }
+  // Only the 12 screened symbols are sent. Use each archive's own reference close
+  // to chain prices across corporate actions. Never bridge missing sessions.
+  let pullbackCache:{key:string;pending:Promise<unknown>}|undefined;
+  app.get('/api/market-structure/repair-history',async(req,res)=>{
+    const snapshot=store.getLatestMarketSectorSnapshot();
+    if(!snapshot||snapshot.snapshotId!==req.query.snapshotId||snapshot.dataScope!=='FULL_MARKET_TUSHARE'){
+      res.status(409).json({error:'收盘批次已变化，请重新载入。'});return;
+    }
+    const dates=strategySessions(store,60,snapshot.tradeDate);
+    const hashes=db.prepare('SELECT day,hash FROM sessions WHERE day BETWEEN ? AND ? ORDER BY day').all(dates[0]??'',snapshot.tradeDate);
+    const key=snapshot.snapshotId+JSON.stringify(hashes);
+    if(!pullbackCache||pullbackCache.key!==key){
+      const pending=(async()=>{
+        const symbols=new Set(snapshot.oversoldBounceCandidates?.map(x=>x.symbol));
+        const daily:Record<string,LabPrice[]>={};
+        for(const day of dates){
+          await yieldThread();
+          try{daily[day]=loadStudyDay(db,day).rows.filter(x=>symbols.has(x.symbol))}
+          catch{daily[day]=[]}
+        }
+        return {snapshotId:snapshot.snapshotId,dates,daily};
+      })();
+      pullbackCache={key,pending};
+    }
+    res.set('Cache-Control','no-store').json(await pullbackCache.pending);
+  });
   app.get('/api/strategy/history',(_req,res)=>{res.set('Cache-Control','no-store').json(status())});
   app.post('/api/strategy/history',(req,res)=>{
     if(req.body?.action==='stop'){if(busy)stopping=true;res.json(status());return}

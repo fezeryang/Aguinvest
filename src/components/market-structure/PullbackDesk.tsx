@@ -1,3 +1,7 @@
+import {RepairCurve} from './RepairCurve';
+import type {RepairArchive} from '../../core/repairHistory';
+import type {Opportunity} from '../../core/opportunity';
+import {Candles,Segments,Tint} from './OpportunityPlot';
 import React,{useEffect,useState} from 'react';
 import {Sparkles} from 'lucide-react';
 import type {MarketSectorStructureSnapshot} from '../../domain/types';
@@ -27,15 +31,27 @@ function RelativeMoves({snapshot,selected,select}:{snapshot:MarketSectorStructur
   </details>;
 }
 
-export function PullbackDesk({snapshot:s,open,enabled}:{snapshot:MarketSectorStructureSnapshot&{dataStatus?:string};open:(s:string)=>void;enabled:boolean}){
+export function PullbackDesk({snapshot:s,open,enabled,dataBook}:{dataBook?:Opportunity;snapshot:MarketSectorStructureSnapshot&{dataStatus?:string};open:(s:string)=>void;enabled:boolean}){
+  const [archive,load]=useState<RepairArchive>(),[gap,flag]=useState('');
   const [data,set]=useState<PullbackView>(),[issue,warning]=useState(''),[pending,wait]=useState(false);
   const [code,pick]=useState(''),[sort,order]=useState('回撤幅度'),[source,inspect]=useState('');
   const id=s.snapshotId;
+  useEffect(()=>{
+    const c=new AbortController();
+    fetch('/api/market-structure/repair-history?snapshotId='+encodeURIComponent(id),{signal:c.signal})
+      .then(async r=>{if(!r.ok)throw Error();const d=await r.json();if(d.snapshotId!==id)throw Error();load(d)})
+      .catch(()=>{if(!c.signal.aborted)flag('无法核对历史日线，仅展示收盘快照。')});
+    return ()=>c.abort();
+  },[id]);
   const active=!!data?.phase;
   const report=data?.report?.snapshotId===id&&data.report.tradeDate===s.tradeDate?data.report:null;
   const list=[...s.oversoldBounceCandidates??[]].sort((a,b)=>sort==='回撤幅度'?a.drawdownFrom5dHighPct-b.drawdownFrom5dHighPct:
     sort==='成交额'?b.turnoverCny-a.turnoverCny:sort==='日涨跌'?b.pctChg-a.pctChg:b.closePositionInRange-a.closePositionInRange);
   const x=list.find(a=>a.symbol===code)??list[0];
+  const row=dataBook?.rows.find(t=>t.symbol===x?.symbol);
+  const bars=row?.days.flatMap(d=>d??[])??[];
+  const peakAt=bars.findIndex(d=>d.high===Math.max(...bars.map(b=>b.high)));
+  const trough=Math.min(...bars.slice(peakAt+1).map(d=>d.low));
   const note=report?.stocks.find(t=>t.symbol===x?.symbol);
   const path=report?.paths.find(t=>t.symbol===x?.symbol);
   const checks=new Map(report?.stocks.map(t=>[t.symbol,auditPullback(t,
@@ -70,38 +86,63 @@ export function PullbackDesk({snapshot:s,open,enabled}:{snapshot:MarketSectorStr
     }catch{warning('未收到研究状态，请等待下一次状态检查。')}
     finally{wait(false)}
   };
-  const select=(symbol:string)=>{pick(symbol);inspect('')};
+  const select=(symbol:string)=>{
+    pick(symbol);inspect('');
+    const el=document.querySelector('.pb-desk .op-split');
+    if(el&&el.getBoundingClientRect().top<0)el.scrollIntoView({block:'start'});
+  };
   return <div className="pb-desk">
     <Fold id="pullbackResearch" title="深度回撤与修复观察" note={s.tradeDate+' 收盘 · '+list.length+' 只初筛 · '+(report?'V4 Pro 已复核 '+report.stocks.length+' 只':'待逐股复核')}>
       <div className="st-tools pb-tools">
         <span>检验回撤后是否出现修复，核对行业共振、成交和公司风险。</span>
-        <select aria-label="回撤样本排序" value={sort} onChange={e=>order(e.target.value)}>{['回撤幅度','日涨跌','成交额','收盘位置'].map(v=><option key={v}>{v}</option>)}</select>
+        <Segments label="回撤样本排序" values={['回撤幅度','日涨跌','成交额','收盘位置']} value={sort} change={order}/>
         <button className="st-primary" disabled={!enabled||!data||active||pending||!list.length||s.dataStatus!=='EOD'} onClick={()=>void run()}>
           <Sparkles size={14}/>{active?'正在复核…':!enabled?'模型未配置':data?.resume?'V4 Pro 续跑第二轮 · 计费':report?'V4 Pro 重新复核 · 计费':'V4 Pro 两轮逐股研究 · 计费'}</button>
       </div>
       <details className="pb-method"><summary>初筛依据　近五日高点回撤 ≥ 8% 或 11% · 当日成交 ≥ 1.5 亿 · 最多 12 只</summary>
-        <p>取行业至少 3 只的普通状态股票，排除名称识别的新股及估算一字跌停。收盘价较最近五个交易日窗口内可用最高价下跌至少 8%，创业板、科创板和北交所为 11%。使用不复权数据，除权、缺日会影响可比性。</p>
+        <p>取行业至少 3 只的普通状态股票，排除名称识别的新股及估算一字跌停。收盘价较最近五个交易日窗口内可用最高价下跌至少 8%，创业板、科创板和北交所为 11%。新批次排除五日缺失及参考昨收与前收不连续的样本。</p>
         <p>原规则按前期活跃、回撤及收盘位置、行业成交排名与换手筛选。此前有一天上涨至少 4% 或成交达到 6 亿计为活跃。普通证券状态的固定分不能证明基本面安全。估算跌停且量倍达到 1.6 或换手达到 14% 的样本排后，仍可能入选。</p>
-        <p>此处量倍为当日成交量除以窗口中此前有效日均量，最多 4 日。收盘位置为日内最低到最高之间的相对位置。规则不使用东财人气，表格排序不表示修复概率。AI 获得原始指标，原规则分数及其结论不入模。</p>
+        <p>此处量倍为当日成交量除以窗口中此前有效日均量，最多 4 日。收盘位置为日内最低到最高之间的相对位置。规则不使用东财人气，排序不表示修复概率。AI 获得原始指标，原规则分数及其结论不入模。</p>
       </details>
       {(issue||data?.error)&&<small className="st-warn" role="alert">{issue||data?.error} {report?'仍展示上一份已归档结果。':''}</small>}
       {!active&&data?.resume&&<small>本批初稿未发布，材料采集后 30 分钟内可沿用原始输入，仅重新提交第二轮。</small>}
       {active&&<div role="status" className="st-notice">{data?.phase}　{report?'以下保留上次报告。':'完成前仅展示初筛数据。'}</div>}
       {report?<div className="pb-verdict"><strong>V4 Pro · 整体复核</strong>　{report.market}
         <small>材料截至 {time(report.inputAt)} · 生成 {time(report.at)} · 两轮同一模型 · {report.tokens.toLocaleString()} tokens</small>
-        {flagged>0&&<small className="st-warn">有 {flagged} 只的部分表述待核。点击表中“待核”项，对照数据和模型原文。</small>}
+        {flagged>0&&<small className="st-warn">有 {flagged} 只的部分表述待核。点击下方“待核”项，对照数据和模型原文。</small>}
       </div>:!active&&<small>{s.dataStatus!=='EOD'?'需完整收盘截面后才可发起研究。':''}暂无同批 V4 Pro 逐股报告。仅凭回撤不能认定已止跌或即将反弹。</small>}
+      {row&&dataBook&&peakAt>=0&&<div className="op-split">
+        <div className="op-flow">
+          <header><h3>{row.name} · 高点后修复</h3><small>选下方股票切换</small></header>
+          <div className="op-stats">
+            <span>{dataBook.dates[peakAt].slice(5)} 高点<b>{bars[peakAt].high} 元</b></span>
+            <span>距高点<Tint n={x.drawdownFrom5dHighPct}/></span>
+            <span>回到高点需涨<Tint n={100*(bars[peakAt].high/x.close-1)}/></span>
+            <span>峰日后最低<b>{isFinite(trough)?trough+' 元':'—'}</b></span>
+            <span>低点至收盘<Tint n={isFinite(trough)?100*(x.close/trough-1):null}/></span>
+            <span>日内低点至收盘<Tint n={100*(x.close/bars.at(-1)!.low-1)}/></span>
+          </div>
+          <p className="op-fact">{isFinite(trough)?'高点之后的跌幅已收复 '+(100*(x.close-trough)/(bars[peakAt].high-trough)).toFixed(1)+'%（按价格差计算）。':'高点出现在当日，日线无法确认高低点顺序。'}{industry?'当日较行业 '+(x.pctChg-industry.avgPctChg).toFixed(2)+' 个百分点。':''} 日内反弹不能确认趋势反转。</p>
+          {archive?<RepairCurve archive={archive} x={row} data={dataBook} key={row.symbol}/>:<small>{gap||'正在核对本机历史日线…'}</small>}
+        </div>
+        <div className="op-flow">
+          <Candles key={row.symbol} x={row} dates={dataBook.dates}/>
+          <div className="st-tools"><strong>{x.name} · {x.symbol}</strong><Tint n={x.pctChg}/><span>成交 {money(x.turnoverCny)} 亿</span><span>量倍 {fmt(x.volExpansionRatio)}</span><button onClick={()=>open(x.symbol)}>行情 ↗</button></div>
+        </div>
+      </div>}
       {x&&<RelativeMoves snapshot={s} selected={x.symbol} select={select}/>}
       {x?<div className="pb-grid">
-        <div className="pb-table">
-          <div className="pb-row pb-head">{['股票 / 行业','距高点','日涨跌','成交亿','量倍','V4 Pro 研判'].map(k=><span key={k}>{k}</span>)}</div>
-          {list.map(v=><button key={v.symbol} className="pb-row st-row" onClick={()=>select(v.symbol)} aria-pressed={x===v}>
-            <span><strong>{v.name}</strong><small>{v.industry}</small></span>
-            <span>{pct(v.drawdownFrom5dHighPct)}<i><i style={{width:-100*v.drawdownFrom5dHighPct/peak+'%'}}/></i></span>
-            <span style={{color:color(v.pctChg)}}>{pct(v.pctChg)}</span><span>{money(v.turnoverCny)}</span><span>{fmt(v.volExpansionRatio)}</span>
-            {checks.get(v.symbol)?.length?<span className="st-warn">{checks.get(v.symbol)?.[0].label}</span>
-              :<span>{report?.stocks.find(t=>t.symbol===v.symbol)?.state??'待复核'}</span>}
-          </button>)}
+        <div className="op-repairs st-scroll">
+          {list.map(v=>{
+            const day=dataBook?.rows.find(y=>y.symbol===v.symbol)?.days.at(-1);
+            const rise=day?100*(day.close/day.low-1):null;
+            return <button key={v.symbol} className="pb-row" onClick={()=>select(v.symbol)} aria-pressed={x===v}>
+              <strong>{v.name}</strong><Tint n={v.pctChg}/>
+              <small>距峰 {pct(v.drawdownFrom5dHighPct)}</small><small>日内低点起 {pct(rise)}</small>
+              <i><i style={{background:'var(--down)',width:-100*v.drawdownFrom5dHighPct/peak+'%'}}/></i>
+              <small>{v.industry}</small><small>{checks.get(v.symbol)?.[0]?.label??report?.stocks.find(t=>t.symbol===v.symbol)?.state??'待复核'}</small>
+            </button>
+          })}
         </div>
         <div className="pb-detail">
           <div className="st-tools"><strong>{x.name}　{fmt(x.close)} 元</strong><span style={{color:color(x.pctChg)}}>{pct(x.pctChg)}</span><button onClick={()=>open(x.symbol)}>行情 ↗</button></div>
@@ -115,14 +156,14 @@ export function PullbackDesk({snapshot:s,open,enabled}:{snapshot:MarketSectorStr
             {checks.get(note.symbol)?.map(check=><div key={check.label} className="st-warn">{check.label}　{check.detail}</div>)}
             <strong>模型原文 · {note.state}</strong><p>{note.reason}</p>
             {[['反证',note.counter],['确认',note.confirm],['失效',note.invalidate],['缺口',note.gap]].map(([key,value])=><div key={key}><b>{key}</b>{value}</div>)}
-            <div className="st-tools">{note.refs.map(key=><button key={key} onClick={()=>inspect(source===key?'':key)} aria-pressed={target?.id===key}>{key} · {report.sources.find(r=>r.id===key)?.label}</button>)}</div>
+            <div className="st-tools">{note.refs.map(key=><button key={key} onClick={()=>inspect(source===key?'':key)} aria-pressed={target?.id===key}>{report.sources.find(r=>r.id===key)?.label}</button>)}</div>
             {target&&<div className="st-source"><small>{target.source}　{target.published&&'发布 '+target.published}　{target.available&&'可用 '+time(target.available)}　{target.url&&<a href={target.url} target="_blank" rel="noreferrer">原文 ↗</a>}</small><p>{target.details}</p></div>}
           </div>:<small>等待同一收盘批次的个股判断、反证和失效条件。</small>}
         </div>
       </div>:<small>本批无可用样本。</small>}
       {report&&<details className="pb-method"><summary>第二轮复核与全部入模材料 · {report.sources.length} 组</summary>
         <p>{report.review}</p><small>归档 {report.id} · SHA-256 {report.hash}</small>
-        {report.sources.map(row=><details key={row.id}><summary>{row.id} · {row.label} · {row.source}</summary><p>{row.details}</p><small>{row.published}　{row.available&&time(row.available)}　{row.url&&<a href={row.url} target="_blank" rel="noreferrer">原文 ↗</a>}</small></details>)}
+        {report.sources.map(row=><details key={row.id}><summary>{row.label} · {row.source}</summary><p>{row.details}</p><small>{row.published}　{row.available&&time(row.available)}　{row.url&&<a href={row.url} target="_blank" rel="noreferrer">原文 ↗</a>}</small></details>)}
       </details>}
     </Fold>
   </div>;

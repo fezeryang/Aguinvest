@@ -1,3 +1,4 @@
+import {Segments} from './OpportunityPlot';
 import React,{useState,useEffect,useRef} from 'react';
 import {RefreshCw,ArrowUpRight,Radio,Sparkles} from 'lucide-react';
 import type {Accounts,Basket,Driver,ThemeStudy} from '../../core/strategyThemes';
@@ -25,19 +26,19 @@ function Rotation({study,chosen,pick}:{study:ThemeStudy;chosen:Basket;pick:(b:Ba
   const score=(b:Basket)=>order==='五日前三天数'?b.days.filter(d=>d.rank<=3).length:
     order==='成交额'?last(b).amount:order==='上涨占比'?last(b).advance/last(b).count:-last(b).rank;
   const rows=[...study.baskets].sort((a,b)=>score(b)-score(a));
-  return <Fold id="basket" title="题材轮动" note={rows.length+' 组 · 近五个交易日'}>
+  return <Fold id="basket" title="行业组合轮动" note={rows.length+' 组 · 近五个交易日'}>
     <div className="st-tools">{['涨幅','排名','上涨占比'].map(x=><button key={x} aria-pressed={mode===x} onClick={()=>set(x)}>{x}</button>)}
-      <select aria-label="题材排序" value={order} onChange={e=>sort(e.target.value)}>{['收盘排名','五日前三天数','成交额','上涨占比'].map(x=><option key={x}>{x}</option>)}</select>
+      <Segments label="组合排序" values={['收盘排名','五日前三天数','成交额','上涨占比']} value={order} change={sort}/>
     </div>
     <div className="th-table st-scroll">
-      <div className="th-row st-label"><span>{mode==='涨幅'?'题材 · %':'题材'}</span>{chosen.days.map(d=><span key={d.date}>{d.date.slice(5)}</span>)}<span>前三天数</span></div>
+      <div className="th-row st-label"><span>{mode==='涨幅'?'组合 · %':'组合'}</span>{chosen.days.map(d=><span key={d.date}>{d.date.slice(5)}</span>)}<span>前三天数</span></div>
       {rows.map(b=><button className="th-row st-row" key={b.id} aria-pressed={b===chosen} onClick={()=>pick(b)}>
         <strong>{b.name}</strong>{b.days.map(d=><span key={d.date} title={d.date+' · 排名 '+d.rank+' · 上涨 '+d.advance+'/'+d.count+' · 成交 '+d.amount+' 亿'}>
           {mode==='涨幅'?<Heat n={d.average}/>:<i style={{background:'color-mix(in srgb,var(--accent) '+(mode==='排名'?1-(d.rank-1)/rows.length:d.advance/d.count)*42+'%,transparent)'}}>{mode==='排名'?'#'+d.rank:Math.round(100*d.advance/d.count)+'%'}</i>}
         </span>)}<span>{b.days.filter(d=>d.rank<=3).length} / 5</span>
       </button>)}
     </div>
-    <small>{chosen.name}近五日进入前三 {chosen.days.filter(d=>d.rank<=3).length} 天。按每日有效样本等权估算，排除名称带 ST、N、C 前缀及无成交样本。题材采用当前行业映射，无法证明个股实际业务归属。</small>
+    <small>{chosen.name}近五日进入前三 {chosen.days.filter(d=>d.rank<=3).length} 天。按每日有效样本等权估算，排除名称带 ST、N、C 前缀及无成交样本。组合采用当前行业映射，无法证明个股实际业务归属。</small>
   </Fold>
 }
 
@@ -84,9 +85,8 @@ function Financials({rows,id,open}:{rows:Accounts[];id:string;open?:(s:string)=>
   const active=filtered.find(x=>x.symbol===chosen)??filtered[0];
   return <Fold id={id} title="财报对照" note={filtered.length+' 家 · 金额单位为亿元'}>
     <div className="st-tools"><input aria-label="筛选财报" placeholder="公司、代码或行业" value={q} onChange={e=>search(e.target.value)}/>
-      <select value={metric} onChange={e=>set(+e.target.value)} aria-label="财报同比排序">{['营收同比','归母净利同比','经营现金流同比'].map((x,i)=><option value={i} key={x}>{x}</option>)}</select></div>
-    <div className="st-scroll th-fins">
-      <div className="th-fin st-label"><span>公司</span><span>报告期</span><span>营收</span><span>归母净利</span><span>经营现金流</span><span>所选同比</span></div>
+      <Segments label="财报同比排序" values={['营收同比','归母净利同比','经营现金流同比']} value={['营收同比','归母净利同比','经营现金流同比'][metric]} change={v=>set(['营收同比','归母净利同比','经营现金流同比'].indexOf(v))}/></div>
+    <div className="st-scroll"><div className="th-fin st-label"><span>公司</span><span>报告期</span><span>营收</span><span>归母净利</span><span>经营现金流</span><span>所选同比</span></div>
       {filtered.map(x=><button key={x.symbol} className="th-fin st-row" aria-pressed={active===x} onClick={()=>choose(x.symbol)}>
         <strong>{x.name}</strong><span>{x.report.slice(2)}</span>{x.metrics.map(v=><span key={v.name}>{cny(v.current)}</span>)}<Heat n={x.metrics[metric].yoy}/>
       </button>)}
@@ -121,9 +121,7 @@ function Timeline({rows,close,id,asOf}:{rows:Driver[];close:string;id:string;asO
   return <Fold id={id} title="催化事件时间线" note="按发布时间排序 · 上海">
     <div className="st-tools">{kinds.map(k=><button key={k} aria-pressed={kind===k} onClick={()=>{change(k);onDate('');show(20)}}>{k} {k==='全部'?list.length:list.filter(x=>x.kind===k).length}</button>)}</div>
     <div className="st-tools"><input placeholder="查标题、来源或代码" aria-label="搜索催化事件" value={q} onChange={e=>search(e.target.value)}/><button aria-pressed={later} onClick={()=>toggle(!later)}>仅收盘后获知</button></div>
-    <div className="st-tools"><select aria-label="筛选线索类型" value={flag} onChange={e=>{mark(e.target.value);onDate('')}}>
-      <option value="">全部线索</option>{['反证待核','尚待确认','业务线索','行情复述','背景材料'].map(f=><option key={f}>{f}</option>)}
-    </select><small>近七日发布量 · 金色为收盘后获知，点日期筛选</small></div>
+    <div className="st-tools"><Segments label="筛选线索类型" values={['全部线索','反证待核','尚待确认','业务线索','行情复述','背景材料']} value={flag||'全部线索'} change={v=>{mark(v==='全部线索'?'':v);onDate('')}}/><small>近七日发布量 · 金色为收盘后获知，点日期筛选</small></div>
     <div className="th-days">{buckets.map(({day,total,late})=><button key={day} aria-pressed={date===day}
       title={day+' 发布 '+total+' 条，收盘后获知 '+late+' 条'} onClick={()=>{onDate(day===date?'':day);show(20)}}>
       <span>{total}</span><i><i style={{height:100*late/max+'%'}}/><i style={{height:100*(total-late)/max+'%'}}/></i>
@@ -225,6 +223,7 @@ export function ThemeLab({snapshot,open,ask,reports}:{snapshot:string;open:(s:st
   const summary=finding?.judgment.match(/(?:^|。)((?:综合看|综上|综合判断|整体看|总体而言|结论)[^。]*。?)$/)?.[1];
   const readable=(text:string)=>text.replace(/T\d+/g,id=>report?.study?.baskets.find(item=>item.id===id)?.name??id);
   return <>
+    <div className="op-fact">以下为按行业编制的观察组合，名称为分组简称。公司业务以原始公告、财报和产品收入为准。</div>
     <div className="st-tools th-scope">
       <Radio size={16}/><strong>{stream?'情报推送已连接':'情报轮询'}</strong>
       <small>最新快讯 {s?.latestNews?short(s.latestNews):'—'}　采集成功 {s?.latestPoll?short(s.latestPoll):'—'}</small>
@@ -234,8 +233,8 @@ export function ThemeLab({snapshot,open,ask,reports}:{snapshot:string;open:(s:st
     {!!s?.issues.length&&<small className="st-warn">{s.issues.join('　')}</small>}
     {!s&&!error&&<p>正在整理五日排名和公开材料…</p>}
     {chosen?<div className="ts-ai">
-      <div className="st-tools"><strong>{chosen.name} · 主线检验</strong>
-        {finding?<><small>V4 Pro 两轮研判 · 材料截至 {time(report!.asOf)}，后续更新未纳入</small><button onClick={()=>document.querySelector('.th-analysis')?.scrollIntoView()}>完整研究与反证 ↓</button></>:
+      <div className="st-tools"><strong>{chosen.name} · 行业组合检验</strong>
+        {finding?<><small>{report!.publication?.mode==='recomputed'?'归档重算 · 未重调模型':'V4 Pro 两轮研判'} · 材料截至 {time(report!.asOf)}，后续更新未纳入</small><button onClick={()=>document.querySelector('.th-analysis')?.scrollIntoView()}>完整研究与反证 ↓</button></>:
           <small>尚无同批次专题研判。下方为行业组合的收盘对照，排名依据每日等权涨幅。</small>}
         <button className="st-primary" onClick={()=>ask(chosen)}><Sparkles size={14}/>研究{chosen.name}</button>
       </div>
@@ -246,9 +245,9 @@ export function ThemeLab({snapshot,open,ask,reports}:{snapshot:string;open:(s:st
           <p><b>证据缺口</b>　{readable(finding.gap)}</p>
         </details>
       </>}
-    </div>:s&&<div className="st-notice">{s.running||syncing?'正在校验五日行情与本批收盘数据…':'本批缺少五日序列。点击「补取研究材料」后可查看题材排名、龙头更替及催化验证。'}</div>}
+    </div>:s&&<div className="st-notice">{s.running||syncing?'正在校验五日行情与本批收盘数据…':'本批缺少五日序列。点击「补取研究材料」后可查看组合排名、龙头更替及催化验证。'}</div>}
     {s&&<ThemeViews study={s} open={open} report={report} onPick={choose} onLoad={()=>reload(n=>n+1)}/>}
-    {report&&finding&&<div className="th-analysis"><Fold id="th-report" title={(report.study?.baskets.find(x=>x.id===report.theme)?.name??'全市场')+' · V4 Pro 题材研究'} note={'独立归档 · 材料截至 '+time(report.asOf)}>
+    {report&&finding&&<div className="th-analysis"><Fold id="th-report" title={(report.study?.baskets.find(x=>x.id===report.theme)?.name??'全市场')+(report.publication?.mode==='recomputed'?' · 归档重算':' · V4 Pro 题材研究')} note={'独立归档 · 材料截至 '+time(report.asOf)}>
       <Section finding={finding} packet={report}/>
     </Fold></div>}
     {s&&<div className="th-coverage">{[['财报覆盖',s.accounts.length+' / '+s.monitored.length+' 家'],['公司公告',s.events.filter(x=>x.symbol).length+' 条 · 节选 '+s.events.filter(x=>x.symbol&&x.excerpt).length+' 份'],['政策及统计',s.events.filter(x=>x.kind==='政策'||x.kind==='统计').length+' 条'],['新闻',s.events.filter(x=>x.kind==='新闻').length+' 条']].map(([k,v])=><div key={k}>{k}<strong>{v}</strong></div>)}</div>}

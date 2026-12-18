@@ -14,6 +14,7 @@ export interface WorkspaceContext {
   view:string;
   asOf?:string;
   minuteDate?:string;
+  marketDate?:string;
   disclosure?:string;
   forecast?:string;
   track?:string;
@@ -21,6 +22,8 @@ export interface WorkspaceContext {
 }
 const stockViews=['stock-forecast','harness','impact','factor-qa'];
 function canonical(c:WorkspaceContext){
+  if(c.space!=='market')c.marketDate=undefined;
+  else if(!['','liquidity','rotation','sentiment','risk','history'].includes(c.view))c.view='';
   if(c.space==='intel'){
     if(stockViews.includes(c.view))c.space='stock';
     else if(['skills','security'].includes(c.view))c.space='settings';
@@ -47,12 +50,13 @@ export function parseWorkspace(search:string): WorkspaceContext {
   return canonical({
     space:workspaces.includes(space)?space:'market',symbol:validSymbol(symbol)?symbol:'600519.SH',
     sector:get('sector'),portfolio:/^[\w-]+$/.test(get('portfolio'))?get('portfolio'):'p-readonly-main',
-    timeframe:tf==='month'||tf==='week'?tf:'day', adjustment:get('adj')==='NONE'?'NONE':'QFQ',
+    timeframe:tf==='month'||tf==='week'?tf:'day', adjustment:get('adj')==='HFQ'?'HFQ':get('adj')==='NONE'?'NONE':'QFQ',
     range:validDate(from)&&validDate(to)&&from<=to?{from,to}:undefined,
     forecast:/^stkf-[a-f0-9]{8}$/.test(get('forecast'))?get('forecast'):undefined,
     track:/^[a-f0-9]{64}$/.test(get('track'))?get('track'):undefined,
     page:/^[1-9]\d{0,4}$/.test(get('page'))?Number(get('page')):undefined,
     task:get('task'), view:get('view'),
+    marketDate:space==='market'&&validDate(get('date'))?get('date'):undefined,
     disclosure:/^\d{4,32}$/.test(get('disclosure'))?get('disclosure'):undefined,
     minuteDate:space==='terminal' && get('view').startsWith('m-') && validDate(get('date'))?get('date'):undefined
   });
@@ -65,12 +69,14 @@ export function workspaceURL(c:WorkspaceContext) {
   if(c.page)q.set('page',String(c.page));
   if(c.disclosure)q.set('disclosure',c.disclosure);
   if(c.minuteDate)q.set('date',c.minuteDate);
+  if(c.space==='market'&&c.marketDate)q.set('date',c.marketDate);
   if(c.range){q.set('from',c.range.from);q.set('to',c.range.to)}
   for(const k of ['sector','task','view'] as const) if(c[k])q.set(k,c[k]);
   return '?'+q;
 }
 export function updateWorkspace(prev:WorkspaceContext, patch:Partial<WorkspaceContext>) {
   const next={...prev,...patch};
+  if(next.marketDate!==prev.marketDate)next.task='';
   if(!validSymbol(next.symbol)) return prev;
   if(prev.space!==next.space && !('view' in patch))next.view='';
   if((next.symbol!==prev.symbol || next.timeframe!==prev.timeframe)&&!('range' in patch)) next.range=undefined;

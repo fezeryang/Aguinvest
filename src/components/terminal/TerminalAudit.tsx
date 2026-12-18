@@ -2,19 +2,28 @@ import {signals} from '../../core/ruleStudy';
 import {localTime} from './TerminalSides';
 import {tone,percent} from './TerminalChart';
 import { isTushareSource } from '../../core/terminalChart';
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Activity, Pause, Play, RefreshCw, SkipBack, SkipForward } from 'lucide-react';
 import type { MarketTerminalBundle, LatencyBenchmarkReport, MarketAnomalyItem } from '../../domain/types';
 
-export function TerminalAudit({bundle, subView, selectedSymbol, onSelect}: {
+export function TerminalAudit({bundle, subView, selectedSymbol, onSelect,onExit}: {
+  onExit:()=>void;
   bundle: MarketTerminalBundle | null;
   subView:'replay'|'scanner';
   selectedSymbol:string;
   onSelect:(symbol:string,range?:{from:string;to:string})=>void;
 }) {
+  const modal=useRef<HTMLDialogElement>(null);
+  useLayoutEffect(()=>{
+    const node=modal.current;
+    if(!node)return;
+    node.showModal();
+    return ()=>node.close();
+  },[subView]);
   // Replay state
   const [replayIndex, setReplayIndex] = useState(0);
   const [replaying, setReplaying] = useState(false);
+  const [speed,rate]=useState(1);
 
   // Anomaly scanner & local latency benchmark state
   const [scannerLoading, setScannerLoading] = useState(false);
@@ -68,16 +77,20 @@ export function TerminalAudit({bundle, subView, selectedSymbol, onSelect}: {
         }
         return prev + 1;
       });
-    }, 800);
+    }, 1000/speed);
     return () => clearInterval(timer);
-  }, [replaying, bundle]);
+  }, [replaying, bundle,speed]);
 
   const activeReplayTick =
     bundle && bundle.replayTicks.length > 0
       ? bundle.replayTicks[Math.min(replayIndex, bundle.replayTicks.length - 1)]
       : null;
 
+  const latencies=bundle?.replayTicks.slice(0,replayIndex+1).map(t=>t.latencyMs).sort((a,b)=>a-b)??[];
+  const quantile=(q:number)=>latencies[Math.ceil(latencies.length*q)-1]??'—';
   return subView === 'replay' ? (
+            <dialog className="m02-replay" aria-label="快照回放" ref={modal} onCancel={onExit}>
+            <div className="tc-tools"><b>历史研究 · 快照回放</b><span className="tc-spacer"/><button onClick={onExit}>退出回放</button></div>
             <div className="space-y-6">
               {/* Latency Telemetry & Deterministic Market Replay */}
               <section className="rounded-lg border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900">
@@ -93,13 +106,13 @@ export function TerminalAudit({bundle, subView, selectedSymbol, onSelect}: {
                   </div>
 
                   <div className="flex shrink-0 flex-wrap items-center gap-x-2.5 gap-y-1 whitespace-nowrap font-mono text-xs tabular-nums text-slate-700 dark:text-slate-300">
-                    <span>样本数 {bundle?.latencyStats.sampleCount ?? '—'}</span>
+                    <span>已回放 {latencies.length}</span>
                     <span aria-hidden="true">·</span>
-                    <span>P50 {bundle?.latencyStats.p50Ms ?? '-'}ms</span>
+                    <span>P50 {quantile(.50)}ms</span>
                     <span aria-hidden="true">·</span>
-                    <span>P95 {bundle?.latencyStats.p95Ms ?? '-'}ms</span>
+                    <span>P95 {quantile(.95)}ms</span>
                     <span aria-hidden="true">·</span>
-                    <span>P99 {bundle?.latencyStats.p99Ms ?? '-'}ms</span>
+                    <span>P99 {quantile(.99)}ms</span>
                   </div>
                 </div>
 
@@ -143,7 +156,10 @@ export function TerminalAudit({bundle, subView, selectedSymbol, onSelect}: {
                         <SkipForward className="h-4 w-4" aria-hidden="true" />
                       </button>
 
-                      <label htmlFor="replay-scrubber" className="sr-only">
+                      <select aria-label="快照速度" value={speed} onChange={e=>rate(+e.target.value)}>
+                        {[.5,1,2,4,8].map(n=><option key={n} value={n}>{n}×</option>)}
+                      </select>
+                      <label htmlFor="replay-scrubber"  className="sr-only">
                         快照回放进度
                       </label>
                       <input
@@ -164,7 +180,7 @@ export function TerminalAudit({bundle, subView, selectedSymbol, onSelect}: {
                     </div>
 
                     {bundle.replayTicks.length===1 ? <p className="text-xs">仅有一帧，等待下一条不同的收盘快照。</p> :
-                      <div className="tr-frames" aria-label="已录制快照时间线">{bundle.replayTicks.map((tick,i)=><button key={tick.id} aria-pressed={replayIndex===i}
+                      <div className="tr-frames" aria-label="已录制快照时间线">{bundle.replayTicks.slice(0,replayIndex+1).map((tick,i)=><button key={tick.id} aria-pressed={replayIndex===i}
                         onClick={()=>{setReplaying(false);setReplayIndex(i)}}>
                         <small>{localTime(tick.eventTime).slice(0,10)}</small><b>{tick.lastPrice?.toFixed(2)??'—'}</b><small>{tick.latencyMs} ms</small>
                       </button>)}</div>}
@@ -224,7 +240,7 @@ export function TerminalAudit({bundle, subView, selectedSymbol, onSelect}: {
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                      {(bundle?.qualityEvents ?? []).map((ev) => (
+                      {(bundle?.qualityEvents ?? []).filter(ev=>!activeReplayTick||Date.parse(ev.recordedAt)<=Date.parse(activeReplayTick.receivedAt)).map((ev) => (
                         <tr key={ev.id}>
                           <td className="px-4 py-2.5 font-mono tabular-nums text-slate-600 dark:text-slate-400">
                             {localTime(ev.recordedAt)}
@@ -258,7 +274,7 @@ export function TerminalAudit({bundle, subView, selectedSymbol, onSelect}: {
                   </table>
                 </div>
               </section>
-            </div>
+            </div></dialog>
           ) : (
     <section className="tr-scan" aria-label="异动扫描结果">
       <header className="tc-tools"><b>收盘异动</b><span className="tc-spacer"/>

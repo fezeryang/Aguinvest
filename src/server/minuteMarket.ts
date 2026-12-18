@@ -5,7 +5,8 @@ import { getTushareClient } from './tushareService.ts';
 import type { InvestmentStore } from './storage.ts';
 import { isHistoricalDate } from './marketDataQuality.ts';
 
-const modes = new Set(['intraday','1','5','15','30','60']);
+import {minuteModes} from '../core/terminalResearch.ts';
+const modes=new Set(minuteModes);
 class MinuteError extends Error {
   constructor(message:string, public status=422){ super(message); }
 }
@@ -17,6 +18,7 @@ type MinuteRow = {
 export interface MinuteSeries {
   symbol:string;mode:string;tradeDate:string;source:'Tushare stk_mins'|'Tushare rt_min';adjustment:'NONE';
   origin:'REAL_AUTHORIZED';syncedAt:string;expectedMinutes:number;coveredMinutes:number;
+  previousDay?:string;
   delivery?:'cache'|'request'|'shared';
   missing:string[];excluded:number;bars:MinuteRow[];partialMinutes:number;
 }
@@ -173,7 +175,8 @@ export function registerMinuteMarket(app:Express,store:InvestmentStore){
       if(typeof symbol!=='string'||typeof mode!=='string'||(date!=null&&typeof date!=='string')){
         throw new MinuteError('请选择证券、分钟周期与有效日期。',400);
       }
-      res.json(await load(symbol,mode,date));
+      const series=await load(symbol,mode,date);
+      res.json({...series,previousDay:store.getTradingCalendarDay(series.tradeDate)?.pretradeDate});
     } catch(e){
       res.status(e instanceof MinuteError?e.status:500).json({origin:'UNAVAILABLE',
         error:e instanceof MinuteError?e.message:'分钟数据暂不可用。'});
